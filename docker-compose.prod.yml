@@ -1,0 +1,36 @@
+# ============================================================
+# Sunrise ERP Clinic — Production Docker Compose (VPS 60k)
+# Place on VPS at: /opt/apps/sunrise/docker-compose.prod.yml
+# Do NOT build on the VPS; pull pre-built image from GHCR.
+# ============================================================
+
+services:
+  sunrise:
+    image: ${SUNRISE_IMAGE:-ghcr.io/sohibbal/erp-clinic:latest}
+    container_name: sunrise-app
+    restart: unless-stopped
+    env_file:
+      - .env.production
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      HOSTNAME: "0.0.0.0"
+      NODE_OPTIONS: "--max-old-space-size=384"
+    # Bind strictly to loopback so only Caddy can reach the container
+    ports:
+      - "127.0.0.1:3000:3000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    mem_limit: 512m
+    cpus: "0.75"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

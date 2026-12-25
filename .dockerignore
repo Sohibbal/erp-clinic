@@ -1,0 +1,25 @@
+# Dependencies & build outputs
+node_modules
+.next
+out
+build
+coverage
+tsconfig.tsbuildinfo
+next-env.d.ts
+
+# Generated Prisma client (regenerated for Linux inside Docker builder)
+src/generated/prisma
+
+# Secrets & local env
+.env
+.env.*
+
+# Git & local tooling
+.git
+.gitignore
+.github
+docs
+start-sunrise.bat
+*.log
+npm-debug.log*
+.DS_Store

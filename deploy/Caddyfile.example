@@ -1,0 +1,44 @@
+# ============================================================
+# Shared Caddyfile for VPS 60k (Sunrise + Finoch)
+# Install location on VPS: /etc/caddy/Caddyfile
+# Reload after editing: sudo systemctl reload caddy
+# ============================================================
+
+# Global options (optional: email for Let's Encrypt notifications)
+# {
+#     email admin@domainkamu.com
+# }
+
+sunrise.domainkamu.com {
+    encode zstd gzip
+
+    header {
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "SAMEORIGIN"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        -Server
+    }
+
+    reverse_proxy 127.0.0.1:3000 {
+        health_uri /api/health
+        health_interval 30s
+        health_timeout 5s
+    }
+}
+
+finoch.domainkamu.com {
+    encode zstd gzip
+
+    header {
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "SAMEORIGIN"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        -Server
+    }
+
+    reverse_proxy 127.0.0.1:3001 {
+        health_uri /api/health
+        health_interval 30s
+        health_timeout 5s
+    }
+}
