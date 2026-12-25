@@ -4,6 +4,20 @@ import { useState, useEffect } from 'react';
 import { toast } from 'sonner';
 import { getProducts, createProduct, updateProduct, restockProduct, getAllStockMovements } from '@/actions/product';
 import { formatCurrency } from '@/lib/utils';
+import { AppModal } from '@/components/ui/AppModal';
+import { AppSelect } from '@/components/ui/AppSelect';
+import { AppDatePicker } from '@/components/ui/AppDatePicker';
+import { CurrencyInput } from '@/components/ui/CurrencyInput';
+import {
+  MODAL_BTN_PRIMARY_CLS,
+  MODAL_BTN_SECONDARY_CLS,
+  MODAL_INPUT_CLS,
+  MODAL_LABEL_CLS,
+} from '@/components/ui/form-styles';
+import { toFriendlyErrorMessage } from '@/lib/error-message';
+import { PageHeader } from '@/components/layout/PageHeader';
+import { DraftBanner } from '@/components/ui/DraftBanner';
+import { clearDraft, loadDraft, saveDraft } from '@/lib/modal-draft';
 import type { StockStatus } from '@/generated/prisma/client';
 
 export function InventoryView({ role = 'apoteker' }: { role?: 'apoteker' | 'kasir' | 'owner' }) {
@@ -12,7 +26,15 @@ export function InventoryView({ role = 'apoteker' }: { role?: 'apoteker' | 'kasi
   const [statusFilter, setStatusFilter] = useState<StockStatus | 'ALL'>('ALL');
   const [showModal, setShowModal] = useState(false);
   const [editingProductId, setEditingProductId] = useState<string | null>(null);
-  const [newProduct, setNewProduct] = useState({ name: '', category: 'Skincare', stock: '', price: '', expiryDate: '' });
+  const EMPTY_PRODUCT = { name: '', category: 'Skincare', stock: '', price: '', expiryDate: '' };
+  const [newProduct, setNewProduct] = useState(EMPTY_PRODUCT);
+  const [prodDraftRestored, setProdDraftRestored] = useState(false);
+
+  useEffect(() => {
+    if (showModal) {
+      saveDraft(editingProductId ? `product:edit:${editingProductId}` : 'product:create', newProduct);
+    }
+  }, [showModal, editingProductId, newProduct]);
   const [isLoading, setIsLoading] = useState(true);
 
   // Stock Movements State
@@ -77,34 +99,49 @@ export function InventoryView({ role = 'apoteker' }: { role?: 'apoteker' | 'kasi
   };
 
   const handleSaveProduct = async () => {
-    if (!newProduct.name) { toast.error('Nama produk wajib diisi.'); return; }
-    
+    if (!newProduct.name.trim()) {
+      toast.error('Nama produk wajib diisi.');
+      return;
+    }
+    const stockVal = Number(newProduct.stock || 0);
+    const priceVal = Number(newProduct.price || 0);
+    if (!Number.isFinite(stockVal) || stockVal < 0) {
+      toast.error('Stok tidak boleh bernilai negatif.');
+      return;
+    }
+    if (!Number.isFinite(priceVal) || priceVal < 0) {
+      toast.error('Harga produk tidak valid.');
+      return;
+    }
+
     try {
       if (editingProductId) {
         await updateProduct(editingProductId, {
-          name: newProduct.name,
+          name: newProduct.name.trim(),
           category: newProduct.category,
-          stock: Number(newProduct.stock) || 0,
-          price: Number(newProduct.price) || 0,
+          stock: Math.round(stockVal),
+          price: Math.round(priceVal),
           expiryDate: newProduct.expiryDate || undefined,
         });
         toast.success(`Produk "${newProduct.name}" berhasil diperbarui!`);
       } else {
         await createProduct({
-          name: newProduct.name,
+          name: newProduct.name.trim(),
           category: newProduct.category,
-          stock: Number(newProduct.stock) || 0,
-          price: Number(newProduct.price) || 0,
+          stock: Math.round(stockVal),
+          price: Math.round(priceVal),
           expiryDate: newProduct.expiryDate || undefined,
         });
         toast.success(`Produk "${newProduct.name}" berhasil ditambahkan!`);
       }
+      clearDraft(editingProductId ? `product:edit:${editingProductId}` : 'product:create');
+      setProdDraftRestored(false);
       setShowModal(false);
-      setNewProduct({ name: '', category: 'Skincare', stock: '', price: '', expiryDate: '' });
+      setNewProduct(EMPTY_PRODUCT);
       setEditingProductId(null);
       await loadData();
     } catch (error) {
-      toast.error('Gagal menyimpan produk');
+      toast.error(toFriendlyErrorMessage(error, 'Gagal menyimpan produk. Silakan coba lagi.'));
     }
   };
 
@@ -114,7 +151,7 @@ export function InventoryView({ role = 'apoteker' }: { role?: 'apoteker' | 'kasi
       toast.success('Stok produk berhasil ditambah (+10 unit)!');
       await loadData();
     } catch (error) {
-      toast.error('Gagal menambah stok');
+      toast.error(toFriendlyErrorMessage(error, 'Gagal menambah stok produk.'));
     }
   };
 
@@ -123,29 +160,48 @@ export function InventoryView({ role = 'apoteker' }: { role?: 'apoteker' | 'kasi
   }
 
   return (
-    <div className="p-margin max-w-container-max mx-auto w-full space-y-stack-lg">
-      {/* Header */}
-      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 border-b border-outline-variant/30 pb-4">
-        <div>
-          <h2 className="font-headline-lg text-headline-lg text-primary flex items-center gap-2">
-            <span className="material-symbols-outlined text-primary text-[32px]">inventory_2</span>
-            Stok Barang
-          </h2>
-          <p className="font-body-md text-on-surface-variant mt-1">Kelola stok barang klinik, harga, dan katalog produk.</p>
-        </div>
-        <div className="flex items-center gap-3">
-          <div className="relative">
-            <span className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-on-surface-variant text-[20px]">search</span>
-            <input type="text" placeholder="Cari produk..." className="pl-10 pr-4 py-2.5 bg-white border border-outline-variant/60 rounded-xl text-body-sm w-64 focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all" value={search} onChange={(e) => setSearch(e.target.value)} />
-          </div>
-          {role === 'apoteker' && (
-            <button className="bg-primary text-white px-5 py-2.5 rounded-xl font-label-md text-label-md flex items-center gap-2 hover:bg-primary/90 transition-all shadow-md hover:shadow-lg active:scale-95" onClick={() => { setEditingProductId(null); setNewProduct({ name: '', category: 'Skincare', stock: '', price: '', expiryDate: '' }); setShowModal(true); }}>
-              <span className="material-symbols-outlined text-[18px]">add</span>
-              Tambah Produk
-            </button>
-          )}
-        </div>
-      </div>
+    <div className="flex flex-col min-h-screen w-full">
+      <PageHeader
+        icon="inventory_2"
+        title="Stok Barang"
+        subtitle="Kelola stok barang klinik, harga, dan katalog produk."
+        actions={
+          <>
+            <div className="relative">
+              <span className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-on-surface-variant text-[18px]">search</span>
+              <input
+                type="text"
+                placeholder="Cari produk..."
+                className="pl-9 pr-3 py-1.5 bg-surface-container-low border border-outline-variant/60 rounded-xl text-[13px] w-56 focus:bg-white focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
+            {role === 'apoteker' && (
+              <button
+                className="bg-primary text-white px-3.5 py-2 rounded-xl font-label-md text-[12.5px] flex items-center gap-1.5 hover:opacity-95 transition-all shadow-sm active:scale-95"
+                onClick={() => {
+                  setEditingProductId(null);
+                  const saved = loadDraft<typeof EMPTY_PRODUCT>('product:create');
+                  if (saved && (saved.name || saved.price || saved.stock)) {
+                    setNewProduct(saved);
+                    setProdDraftRestored(true);
+                  } else {
+                    setNewProduct(EMPTY_PRODUCT);
+                    setProdDraftRestored(false);
+                  }
+                  setShowModal(true);
+                }}
+              >
+                <span className="material-symbols-outlined text-[17px]">add</span>
+                Tambah Produk
+              </button>
+            )}
+          </>
+        }
+      />
+
+      <div className="p-5 md:p-6 space-y-5 w-full flex-1 flex flex-col">
 
       {role === 'owner' && (
         <div className="flex border-b border-outline-variant/30 mt-4">
@@ -174,7 +230,7 @@ export function InventoryView({ role = 'apoteker' }: { role?: 'apoteker' | 'kasi
       </div>
 
       {/* Product Cards Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-gutter">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
         {filtered.map(p => {
           const badge = getStatusBadge(p.stockStatus);
           const dot = getDotColor(p.stockStatus);
@@ -329,49 +385,103 @@ export function InventoryView({ role = 'apoteker' }: { role?: 'apoteker' | 'kasi
 
       {/* Add/Edit Modal */}
       {showModal && (
-        <div className="fixed inset-0 bg-black/40 backdrop-blur-sm z-[100] flex items-center justify-center p-4" onClick={() => { setShowModal(false); setEditingProductId(null); }}>
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg p-8 space-y-6" onClick={(e) => e.stopPropagation()}>
-            <div className="flex justify-between items-center">
-              <h3 className="font-headline-md text-headline-md text-primary">{editingProductId ? 'Edit Produk' : 'Tambah Produk Baru'}</h3>
-              <button className="text-on-surface-variant hover:text-error" onClick={() => { setShowModal(false); setEditingProductId(null); }}>
-                <span className="material-symbols-outlined">close</span>
+        <AppModal
+          title={editingProductId ? 'Edit Produk' : 'Tambah Produk Baru'}
+          subtitle="Lengkapi informasi produk, harga, dan stok inventori."
+          icon="inventory_2"
+          maxWidth="3xl"
+          onClose={() => {
+            setShowModal(false);
+            setEditingProductId(null);
+          }}
+          footer={
+            <>
+              <button
+                type="button"
+                className={MODAL_BTN_SECONDARY_CLS}
+                onClick={() => {
+                  setShowModal(false);
+                  setEditingProductId(null);
+                }}
+              >
+                Batal
               </button>
+              <button type="button" className={MODAL_BTN_PRIMARY_CLS} onClick={handleSaveProduct}>
+                <span className="material-symbols-outlined text-[18px]">
+                  {editingProductId ? 'save' : 'add'}
+                </span>
+                {editingProductId ? 'Simpan Perubahan' : 'Tambah Produk'}
+              </button>
+            </>
+          }
+        >
+          {prodDraftRestored && (
+            <DraftBanner
+              onClear={() => {
+                clearDraft(editingProductId ? `product:edit:${editingProductId}` : 'product:create');
+                setProdDraftRestored(false);
+                if (!editingProductId) setNewProduct(EMPTY_PRODUCT);
+              }}
+            />
+          )}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className={MODAL_LABEL_CLS}>Nama Produk *</label>
+              <input
+                className={MODAL_INPUT_CLS}
+                placeholder="Contoh: Serum Vitamin C"
+                value={newProduct.name}
+                onChange={(e) => setNewProduct((prev) => ({ ...prev, name: e.target.value }))}
+              />
             </div>
-            <div className="space-y-4">
-              <div>
-                <label className="font-label-md text-label-md text-on-surface-variant uppercase block mb-1">Nama Produk *</label>
-                <input className="w-full py-3 px-4 bg-surface-container-low border border-outline-variant/60 rounded-xl focus:ring-2 focus:ring-primary/20 focus:border-primary" placeholder="Masukkan nama produk" value={newProduct.name} onChange={(e) => setNewProduct(prev => ({ ...prev, name: e.target.value }))} />
-              </div>
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="font-label-md text-label-md text-on-surface-variant uppercase block mb-1">Kategori</label>
-                  <select className="w-full py-3 px-4 bg-surface-container-low border border-outline-variant/60 rounded-xl focus:ring-2 focus:ring-primary/20 focus:border-primary" value={newProduct.category} onChange={(e) => setNewProduct(prev => ({ ...prev, category: e.target.value }))}>
-                    <option>Skincare</option><option>Injectables</option><option>Treatments</option><option>Clinical</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="font-label-md text-label-md text-on-surface-variant uppercase block mb-1">Stok Awal</label>
-                  <input type="number" className="w-full py-3 px-4 bg-surface-container-low border border-outline-variant/60 rounded-xl focus:ring-2 focus:ring-primary/20 focus:border-primary" placeholder="0" value={newProduct.stock} onChange={(e) => setNewProduct(prev => ({ ...prev, stock: e.target.value }))} />
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="font-label-md text-label-md text-on-surface-variant uppercase block mb-1">Harga (Rp)</label>
-                  <input type="number" className="w-full py-3 px-4 bg-surface-container-low border border-outline-variant/60 rounded-xl focus:ring-2 focus:ring-primary/20 focus:border-primary" placeholder="0" value={newProduct.price} onChange={(e) => setNewProduct(prev => ({ ...prev, price: e.target.value }))} />
-                </div>
-                <div>
-                  <label className="font-label-md text-label-md text-on-surface-variant uppercase block mb-1">Tgl Kedaluwarsa</label>
-                  <input type="date" className="w-full py-3 px-4 bg-surface-container-low border border-outline-variant/60 rounded-xl focus:ring-2 focus:ring-primary/20 focus:border-primary text-on-surface-variant" value={newProduct.expiryDate} onChange={(e) => setNewProduct(prev => ({ ...prev, expiryDate: e.target.value }))} />
-                </div>
-              </div>
+            <div>
+              <label className={MODAL_LABEL_CLS}>Kategori *</label>
+              <AppSelect
+                value={newProduct.category}
+                onChange={(val) => setNewProduct((prev) => ({ ...prev, category: val }))}
+                options={[
+                  { value: 'Skincare', label: 'Skincare' },
+                  { value: 'Injectables', label: 'Injectables' },
+                  { value: 'Treatments', label: 'Treatments' },
+                  { value: 'Clinical', label: 'Clinical' },
+                ]}
+              />
             </div>
-            <button className="w-full bg-primary text-white py-3.5 rounded-xl font-headline-sm text-[15px] hover:opacity-95 transition-all shadow-md active:scale-95 flex items-center justify-center gap-2" onClick={handleSaveProduct}>
-              <span className="material-symbols-outlined text-[20px]">{editingProductId ? 'save' : 'add'}</span>
-              {editingProductId ? 'Simpan Perubahan' : 'Tambah Produk'}
-            </button>
           </div>
-        </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label className={MODAL_LABEL_CLS}>{editingProductId ? 'Stok Saat Ini' : 'Stok Awal'}</label>
+              <input
+                type="number"
+                min={0}
+                className={MODAL_INPUT_CLS}
+                placeholder="Contoh: 10"
+                value={newProduct.stock}
+                onChange={(e) => setNewProduct((prev) => ({ ...prev, stock: e.target.value }))}
+              />
+            </div>
+            <div>
+              <label className={MODAL_LABEL_CLS}>Harga Jual (Rp)</label>
+              <CurrencyInput
+                value={newProduct.price}
+                onChange={(raw) => setNewProduct((prev) => ({ ...prev, price: raw }))}
+                placeholder="Contoh: 150.000"
+              />
+            </div>
+            <div>
+              <label className={MODAL_LABEL_CLS}>Tanggal Kedaluwarsa</label>
+              <AppDatePicker
+                value={newProduct.expiryDate}
+                onChange={(val) => setNewProduct((prev) => ({ ...prev, expiryDate: val }))}
+                placeholder="Pilih tanggal kedaluwarsa"
+                minYear={2024}
+                maxYear={new Date().getFullYear() + 10}
+              />
+            </div>
+          </div>
+        </AppModal>
       )}
+      </div>
     </div>
   );
 }

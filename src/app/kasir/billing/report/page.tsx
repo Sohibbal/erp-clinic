@@ -4,10 +4,13 @@ import { useEffect, useState, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { getTransactions } from '@/actions/transaction';
 import { formatCurrency } from '@/lib/utils';
+import { formatServiceItemsSummary, resolveTransactionHandlers } from '@/lib/transaction-utils';
+import { formatDateShortID } from '@/components/ui/AppDatePicker';
 
 function ReportContent() {
   const searchParams = useSearchParams();
   const dateFilter = searchParams.get('dateFilter') || 'today';
+  const customDate = searchParams.get('date') || '';
   const search = searchParams.get('search') || '';
 
   const [transactions, setTransactions] = useState<any[]>([]);
@@ -31,9 +34,14 @@ function ReportContent() {
   const yesterdayStr = new Date(Date.now() - 86400000).toDateString();
 
   const filtered = transactions.filter(t => {
-    const tDate = new Date(t.createdAt).toDateString();
+    const txD = new Date(t.createdAt);
+    const tDate = txD.toDateString();
     if (dateFilter === 'today') return tDate === todayStr;
     if (dateFilter === 'yesterday') return tDate === yesterdayStr;
+    if (dateFilter === 'custom' && customDate) {
+      const txIso = `${txD.getFullYear()}-${String(txD.getMonth() + 1).padStart(2, '0')}-${String(txD.getDate()).padStart(2, '0')}`;
+      return txIso === customDate;
+    }
     return true;
   }).filter(t =>
     t.invoiceId?.toLowerCase().includes(search.toLowerCase()) ||
@@ -54,6 +62,7 @@ function ReportContent() {
 
   let periodText = 'Hari Ini';
   if (dateFilter === 'yesterday') periodText = 'Kemarin';
+  if (dateFilter === 'custom' && customDate) periodText = formatDateShortID(customDate);
   if (dateFilter === 'all') periodText = 'Semua Waktu';
 
   return (
@@ -75,8 +84,8 @@ function ReportContent() {
 
         {/* Header */}
         <div className="text-center font-bold pb-2 border-b-[2px] border-black mb-1 leading-tight">
-          <h1 className="text-[20px] mb-1 text-black font-bold">Laporan Transaksi Kaasir</h1>
-          <p className="text-[14px] font-normal text-black">Sunrise healthy Skin & Anti Aging</p>
+          <h1 className="text-[20px] mb-1 text-black font-bold">Laporan Transaksi Kasir</h1>
+          <p className="text-[14px] font-normal text-black">Sunrise Healthy Skin & Anti Aging</p>
           <p className="text-[12px] font-normal text-black mt-1">Dicetak pada: {new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</p>
         </div>
         <div className="border-b-[1px] border-black mb-6"></div>
@@ -114,9 +123,13 @@ function ReportContent() {
               const servicesList = tx.items?.filter((i: any) => i.itemType === 'SERVICE') || [];
               const productsList = tx.items?.filter((i: any) => i.itemType === 'PRODUCT') || [];
 
-              const doctorName = tx.patient?.queues?.[0]?.doctor?.name;
-              const therapistName = tx.patient?.queues?.[0]?.therapist?.name;
-              const handledBy = doctorName || therapistName || (tx.cashier?.email ? tx.cashier.email.split('@')[0] : 'Umum');
+              const { handledBy: resolvedHandler } = resolveTransactionHandlers(tx);
+              const handledBy =
+                resolvedHandler !== '-'
+                  ? resolvedHandler
+                  : tx.cashier?.email
+                  ? tx.cashier.email.split('@')[0]
+                  : 'Umum';
 
               return (
                 <tr key={tx.id}>
@@ -124,14 +137,15 @@ function ReportContent() {
                   <td className="border border-black p-2 align-top font-mono">{tx.invoiceId}</td>
                   <td className="border border-black p-2 align-top font-bold">{tx.patient?.name || 'Umum'}</td>
                   <td className="border border-black p-2 align-top">
-                    <div>{servicesList.length > 0 ? servicesList.map((s: any) => s.service?.name || s.itemName).join(', ') : 'Produk Saja'}</div>
+                    <div>{formatServiceItemsSummary(servicesList)}</div>
                     {productsList.length > 0 && (
                       <div className="text-[10px] mt-1 text-gray-700">
                         {productsList.map((p: any, i: number) => (
-                          <div key={i}>• {p.product?.name || p.itemName} x{p.quantity}</div>
+                          <div key={i}>• {p.product?.name || p.itemName} ×{p.quantity}</div>
                         ))}
                       </div>
                     )}
+                    {tx.notes && <div className="text-[10px] italic text-gray-600 mt-1">Catatan: {tx.notes}</div>}
                   </td>
                   <td className="border border-black p-2 align-top">{handledBy}</td>
                   <td className="border border-black p-2 align-top">{tx.paymentMethod || '-'}</td>

@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 import { getProducts } from '@/actions/product';
 import { createTransaction, processPayment } from '@/actions/transaction';
 import { formatCurrency } from '@/lib/utils';
+import { PageHeader } from '@/components/layout/PageHeader';
 import type { PaymentMethod } from '@/generated/prisma/client';
 
 export default function KasirRetailPage() {
@@ -108,19 +109,14 @@ export default function KasirRetailPage() {
   ];
 
   return (
-    <div className="p-margin max-w-container-max mx-auto w-full h-[calc(100vh-4rem)] flex flex-col space-y-gutter">
-      {/* Header */}
-      <div className="flex justify-between items-center pb-4 border-b border-outline-variant/30">
-        <div>
-          <h2 className="font-headline-lg text-headline-lg text-primary flex items-center gap-2">
-            <span className="material-symbols-outlined text-[32px]">point_of_sale</span>
-            Beli Produk Satuan
-          </h2>
-          <p className="font-body-md text-on-surface-variant mt-1">Layanan penjualan produk retail (tanpa pendaftaran pasien).</p>
-        </div>
-      </div>
+    <div className="flex flex-col lg:h-screen lg:overflow-hidden w-full">
+      <PageHeader
+        icon="point_of_sale"
+        title="Beli Produk Satuan"
+        subtitle="Layanan penjualan produk retail tanpa pendaftaran pasien."
+      />
 
-      <div className="flex-1 flex flex-col lg:flex-row gap-gutter overflow-hidden">
+      <div className="flex-1 min-h-0 p-5 md:p-6 flex flex-col lg:flex-row gap-5 overflow-hidden">
         {/* Left: Product List */}
         <div className="flex-1 flex flex-col bg-surface-container-low/30 rounded-2xl border border-outline-variant/30 overflow-hidden">
           <div className="p-4 border-b border-outline-variant/30 bg-white/50 backdrop-blur-sm">
@@ -135,8 +131,8 @@ export default function KasirRetailPage() {
               />
             </div>
           </div>
-          <div className="flex-1 overflow-y-auto p-4">
-            <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-4">
+          <div className="flex-1 overflow-y-auto p-5">
+            <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-5">
               {filteredProducts.map(product => (
                 <div 
                   key={product.id} 
@@ -166,12 +162,12 @@ export default function KasirRetailPage() {
 
         {/* Right: Cart/Checkout */}
         <div className="w-full lg:w-[400px] flex flex-col bg-white rounded-2xl border border-outline-variant/30 shadow-lg overflow-hidden shrink-0">
-          <div className="p-4 bg-primary-container/20 border-b border-outline-variant/30 flex items-center gap-2">
+          <div className="p-5 bg-primary-container/20 border-b border-outline-variant/30 flex items-center gap-2">
             <span className="material-symbols-outlined text-primary">shopping_cart</span>
             <h3 className="font-headline-sm text-headline-sm text-primary">Keranjang Belanja</h3>
           </div>
           
-          <div className="flex-1 overflow-y-auto p-4 bg-surface-container-lowest">
+          <div className="flex-1 overflow-y-auto p-5 bg-surface-container-lowest">
             {cart.length === 0 ? (
               <div className="h-full flex flex-col items-center justify-center text-on-surface-variant opacity-60">
                 <span className="material-symbols-outlined text-[48px] mb-2">production_quantity_limits</span>
@@ -206,7 +202,7 @@ export default function KasirRetailPage() {
             )}
           </div>
 
-          <div className="p-4 bg-surface-container-low/50 border-t border-outline-variant/30 space-y-4">
+          <div className="p-5 bg-surface-container-low/50 border-t border-outline-variant/30 space-y-4">
             <div>
               <h4 className="font-label-md text-on-surface-variant uppercase mb-2">Metode Pembayaran</h4>
               <div className="grid grid-cols-3 gap-2">

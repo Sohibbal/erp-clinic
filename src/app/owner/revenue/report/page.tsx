@@ -4,6 +4,7 @@ import { useEffect, useState, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { getTransactions } from '@/actions/transaction';
 import { formatCurrency } from '@/lib/utils';
+import { formatServiceItemsSummary, resolveTransactionHandlers } from '@/lib/transaction-utils';
 
 function ReportContent() {
   const searchParams = useSearchParams();
@@ -126,9 +127,13 @@ function ReportContent() {
               const servicesList = tx.items?.filter((i: any) => i.itemType === 'SERVICE') || [];
               const productsList = tx.items?.filter((i: any) => i.itemType === 'PRODUCT') || [];
 
-              const doctorName = tx.patient?.queues?.[0]?.doctor?.name;
-              const therapistName = tx.patient?.queues?.[0]?.therapist?.name;
-              const handledBy = doctorName || therapistName || (tx.cashier?.email ? tx.cashier.email.split('@')[0] : 'Umum');
+              const { handledBy: resolvedHandler } = resolveTransactionHandlers(tx);
+              const handledBy =
+                resolvedHandler !== '-'
+                  ? resolvedHandler
+                  : tx.cashier?.email
+                  ? tx.cashier.email.split('@')[0]
+                  : 'Umum';
 
               return (
                 <tr key={tx.id}>
@@ -136,14 +141,15 @@ function ReportContent() {
                   <td className="border border-black p-2 align-top font-mono">{tx.invoiceId}</td>
                   <td className="border border-black p-2 align-top font-bold">{tx.patient?.name || 'Umum'}</td>
                   <td className="border border-black p-2 align-top">
-                    <div>{servicesList.length > 0 ? servicesList.map((s: any) => s.service?.name || s.itemName).join(', ') : 'Produk Saja'}</div>
+                    <div>{formatServiceItemsSummary(servicesList)}</div>
                     {productsList.length > 0 && (
                       <div className="text-[10px] mt-1 text-gray-700">
                         {productsList.map((p: any, i: number) => (
-                          <div key={i}>• {p.product?.name || p.itemName} x{p.quantity}</div>
+                          <div key={i}>• {p.product?.name || p.itemName} ×{p.quantity}</div>
                         ))}
                       </div>
                     )}
+                    {tx.notes && <div className="text-[10px] italic text-gray-600 mt-1">Catatan: {tx.notes}</div>}
                   </td>
                   <td className="border border-black p-2 align-top">{handledBy}</td>
                   <td className="border border-black p-2 align-top">{tx.paymentMethod || '-'}</td>

@@ -4,6 +4,7 @@ import { Hero } from '../features/landing/components/Hero';
 import { Pricing } from '../features/landing/components/Pricing';
 import { Promo } from '../features/landing/components/Promo';
 import { SocialMedia } from '../features/landing/components/SocialMedia';
+import { PublicBeautyWidget } from '../features/copilot/components/PublicBeautyWidget';
 
 export default function Home() {
   return (
@@ -16,6 +17,7 @@ export default function Home() {
         <SocialMedia />
       </main>
       <Footer />
+      <PublicBeautyWidget />
     </>
   );
 }

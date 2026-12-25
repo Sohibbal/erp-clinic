@@ -2,6 +2,7 @@
 
 import prisma from '@/lib/prisma'
 import type { DiscountType } from '@/generated/prisma/client'
+import { requireActiveSession } from '@/lib/session'
 
 // ============================================================
 // SERVICE — Server Actions
@@ -67,23 +68,25 @@ export async function createService(data: {
   therapistFeeType?: DiscountType
   therapistFeeValue?: number
 }) {
+  const actor = await requireActiveSession(['OWNER'])
+
   const service = await prisma.service.create({
     data: {
-      name: data.name,
-      description: data.description || null,
-      basePrice: data.basePrice,
+      name: data.name.trim(),
+      description: data.description?.trim() || null,
+      basePrice: Math.max(0, Number(data.basePrice || 0)),
       isActive: true,
       doctorFeeType: data.doctorFeeType || null,
-      doctorFeeValue: data.doctorFeeValue || 0,
+      doctorFeeValue: Math.max(0, Number(data.doctorFeeValue || 0)),
       therapistFeeType: data.therapistFeeType || null,
-      therapistFeeValue: data.therapistFeeValue || 0,
+      therapistFeeValue: Math.max(0, Number(data.therapistFeeValue || 0)),
       ...(data.promoActive
         ? {
             promotions: {
               create: {
                 isActive: true,
                 discountType: data.promoType || 'PERCENTAGE',
-                discountValue: data.promoValue || 0,
+                discountValue: Math.max(0, Number(data.promoValue || 0)),
               },
             },
           }
@@ -93,7 +96,7 @@ export async function createService(data: {
             linkedProducts: {
               create: data.linkedProductIds.map((productId) => ({
                 product: { connect: { id: productId } },
-                defaultQty: 1, // Default quantity, cashier will override
+                defaultQty: 1,
               })),
             },
           }
@@ -103,6 +106,7 @@ export async function createService(data: {
 
   await prisma.auditLog.create({
     data: {
+      userId: actor.userId,
       action: 'CREATE',
       entityType: 'Service',
       entityId: service.id,
@@ -110,7 +114,7 @@ export async function createService(data: {
     },
   })
 
-  return service
+  return JSON.parse(JSON.stringify(service))
 }
 
 export async function updateService(
@@ -129,20 +133,21 @@ export async function updateService(
     therapistFeeValue?: number
   }
 ) {
+  const actor = await requireActiveSession(['OWNER'])
+
   const service = await prisma.service.update({
     where: { id },
     data: {
-      ...(data.name ? { name: data.name } : {}),
-      ...(data.description !== undefined ? { description: data.description } : {}),
-      ...(data.basePrice !== undefined ? { basePrice: data.basePrice } : {}),
+      ...(data.name ? { name: data.name.trim() } : {}),
+      ...(data.description !== undefined ? { description: data.description.trim() || null } : {}),
+      ...(data.basePrice !== undefined ? { basePrice: Math.max(0, Number(data.basePrice)) } : {}),
       ...(data.doctorFeeType !== undefined ? { doctorFeeType: data.doctorFeeType } : {}),
-      ...(data.doctorFeeValue !== undefined ? { doctorFeeValue: data.doctorFeeValue } : {}),
+      ...(data.doctorFeeValue !== undefined ? { doctorFeeValue: Math.max(0, Number(data.doctorFeeValue)) } : {}),
       ...(data.therapistFeeType !== undefined ? { therapistFeeType: data.therapistFeeType } : {}),
-      ...(data.therapistFeeValue !== undefined ? { therapistFeeValue: data.therapistFeeValue } : {}),
+      ...(data.therapistFeeValue !== undefined ? { therapistFeeValue: Math.max(0, Number(data.therapistFeeValue)) } : {}),
     },
   })
 
-  // Update or create promotion
   if (data.promoActive !== undefined) {
     const existingPromo = await prisma.promotion.findFirst({
       where: { serviceId: id },
@@ -155,7 +160,7 @@ export async function updateService(
         data: {
           isActive: data.promoActive,
           ...(data.promoType ? { discountType: data.promoType } : {}),
-          ...(data.promoValue !== undefined ? { discountValue: data.promoValue } : {}),
+          ...(data.promoValue !== undefined ? { discountValue: Math.max(0, Number(data.promoValue)) } : {}),
         },
       })
     } else if (data.promoActive) {
@@ -164,46 +169,66 @@ export async function updateService(
           serviceId: id,
           isActive: true,
           discountType: data.promoType || 'PERCENTAGE',
-          discountValue: data.promoValue || 0,
+          discountValue: Math.max(0, Number(data.promoValue || 0)),
         },
       })
     }
   }
 
-  // Update linked products
   if (data.linkedProductIds !== undefined) {
-    // Delete existing mappings
     await prisma.serviceProduct.deleteMany({
       where: { serviceId: id },
     })
 
-    // Recreate mappings if there are any
     if (data.linkedProductIds.length > 0) {
       await prisma.serviceProduct.createMany({
         data: data.linkedProductIds.map((productId) => ({
           serviceId: id,
-          productId: productId,
-          defaultQty: 1, // Default quantity, cashier will override
+          productId,
+          defaultQty: 1,
         })),
       })
     }
   }
 
+  await prisma.auditLog.create({
+    data: {
+      userId: actor.userId,
+      action: 'UPDATE',
+      entityType: 'Service',
+      entityId: id,
+      newValue: JSON.stringify(data),
+    },
+  })
+
   return JSON.parse(JSON.stringify(service))
 }
 
 export async function deleteService(id: string) {
+  const actor = await requireActiveSession(['OWNER'])
   const service = await prisma.service.findUnique({ where: { id } })
+  if (!service) throw new Error('Layanan tidak ditemukan.')
 
-  await prisma.auditLog.create({
-    data: {
-      action: 'DELETE',
-      entityType: 'Service',
-      entityId: id,
-      oldValue: JSON.stringify(service),
-    },
-  })
-
-  const deleted = await prisma.service.delete({ where: { id } })
-  return JSON.parse(JSON.stringify(deleted))
+  try {
+    const deleted = await prisma.$transaction(async (tx) => {
+      const removed = await tx.service.delete({ where: { id } })
+      await tx.auditLog.create({
+        data: {
+          userId: actor.userId,
+          action: 'DELETE',
+          entityType: 'Service',
+          entityId: id,
+          oldValue: JSON.stringify(service),
+        },
+      })
+      return removed
+    })
+    return JSON.parse(JSON.stringify(deleted))
+  } catch (error: unknown) {
+    const code = (error as { code?: string })?.code
+    if (code === 'P2003') {
+      throw new Error('Layanan masih digunakan pada riwayat transaksi atau booking sehingga tidak dapat dihapus.')
+    }
+    throw error
+  }
 }

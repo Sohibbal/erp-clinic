@@ -2,24 +2,17 @@
 
 import prisma from '@/lib/prisma'
 import type { UserRole } from '@/generated/prisma/client'
-
-import { createSession, deleteSession } from '@/lib/session'
+import { createSession, deleteSession, requireActiveSession, verifySession } from '@/lib/session'
+import { hashPassword, isLegacySha256Hash, verifyPassword } from '@/lib/password'
 
 // ============================================================
 // AUTH — Server Actions
 // ============================================================
 
-async function hashPassword(password: string): Promise<string> {
-  const encoder = new TextEncoder()
-  const data = encoder.encode(password)
-  const hashBuffer = await crypto.subtle.digest('SHA-256', data)
-  const hashArray = Array.from(new Uint8Array(hashBuffer))
-  return hashArray.map(b => b.toString(16).padStart(2, '0')).join('')
-}
-
 export async function login(email: string, password: string) {
+  const normalizedEmail = email.trim().toLowerCase()
   const user = await prisma.user.findUnique({
-    where: { email },
+    where: { email: normalizedEmail },
     include: {
       employee: { select: { name: true, imageUrl: true } },
     },
@@ -29,9 +22,17 @@ export async function login(email: string, password: string) {
     return { success: false, error: 'Email tidak ditemukan atau akun tidak aktif.' }
   }
 
-  const hashedInput = await hashPassword(password)
-  if (hashedInput !== user.passwordHash) {
+  const isValid = verifyPassword(password, user.passwordHash)
+  if (!isValid) {
     return { success: false, error: 'Kata sandi salah.' }
+  }
+
+  // Seamlessly upgrade legacy SHA-256 hashes to salted scrypt on login
+  if (isLegacySha256Hash(user.passwordHash)) {
+    await prisma.user.update({
+      where: { id: user.id },
+      data: { passwordHash: hashPassword(password) },
+    })
   }
 
   await prisma.auditLog.create({
@@ -43,7 +44,6 @@ export async function login(email: string, password: string) {
     },
   })
 
-  // Create JWT session cookie
   await createSession(user.id, user.email, user.role)
 
   return {
@@ -63,6 +63,7 @@ export async function logout(role?: string) {
 }
 
 export async function getSystemAccounts() {
+  await requireActiveSession(['OWNER'])
   return prisma.user.findMany({
     select: {
       id: true,
@@ -76,7 +77,12 @@ export async function getSystemAccounts() {
 }
 
 export async function resetPassword(userId: string, newPassword: string) {
-  const hashedPassword = await hashPassword(newPassword)
+  const actor = await requireActiveSession(['OWNER'])
+  if (!newPassword || newPassword.length < 6) {
+    throw new Error('Kata sandi minimal 6 karakter.')
+  }
+
+  const hashedPassword = hashPassword(newPassword)
 
   await prisma.user.update({
     where: { id: userId },
@@ -85,7 +91,7 @@ export async function resetPassword(userId: string, newPassword: string) {
 
   await prisma.auditLog.create({
     data: {
-      userId,
+      userId: actor.userId,
       action: 'RESET_PASSWORD',
       entityType: 'User',
       entityId: userId,
@@ -101,19 +107,32 @@ export async function createUser(data: {
   role: UserRole
   employeeId?: string
 }) {
-  const hashedPassword = await hashPassword(data.password)
+  const actor = await requireActiveSession(['OWNER'])
+  if (!data.password || data.password.length < 6) {
+    throw new Error('Kata sandi minimal 6 karakter.')
+  }
+
+  const hashedPassword = hashPassword(data.password)
 
   const user = await prisma.user.create({
     data: {
-      email: data.email,
+      email: data.email.trim().toLowerCase(),
       passwordHash: hashedPassword,
       role: data.role,
       employeeId: data.employeeId || null,
+    },
+    select: {
+      id: true,
+      email: true,
+      role: true,
+      isActive: true,
+      employeeId: true,
     },
   })
 
   await prisma.auditLog.create({
     data: {
+      userId: actor.userId,
       action: 'CREATE',
       entityType: 'User',
       entityId: user.id,
@@ -125,26 +144,25 @@ export async function createUser(data: {
 }
 
 export async function getCurrentUserProfile(role: string) {
-  const { verifySession } = await import('@/lib/session');
-  const session = await verifySession(role);
-  if (!session?.isAuth || !session.userId) return null;
+  const session = await verifySession(role)
+  if (!session?.isAuth || !session.userId) return null
 
   const user = await prisma.user.findUnique({
     where: { id: session.userId },
-    include: { employee: true }
-  });
+    include: { employee: true },
+  })
 
-  if (!user || !user.employee) return null;
-  
-  // Create initials from name
-  const nameParts = user.employee.name.split(' ');
-  const initials = nameParts.length > 1 
-    ? nameParts[0].charAt(0) + nameParts[1].charAt(0)
-    : user.employee.name.substring(0, 2);
+  if (!user || !user.employee) return null
+
+  const nameParts = user.employee.name.split(' ')
+  const initials =
+    nameParts.length > 1
+      ? nameParts[0].charAt(0) + nameParts[1].charAt(0)
+      : user.employee.name.substring(0, 2)
 
   return {
     name: user.employee.name,
     initials: initials.toUpperCase(),
-    imageUrl: user.employee.imageUrl
-  };
+    imageUrl: user.employee.imageUrl,
+  }
 }

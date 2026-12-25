@@ -2,6 +2,22 @@
 
 import { useState, useEffect } from 'react';
 import { toast } from 'sonner';
+import { AppModal } from '@/components/ui/AppModal';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
+import { AppSelect } from '@/components/ui/AppSelect';
+import { AppDatePicker } from '@/components/ui/AppDatePicker';
+import { EmptyStateCard } from '@/components/ui/EmptyStateCard';
+import { PageHeader } from '@/components/layout/PageHeader';
+import { DraftBanner } from '@/components/ui/DraftBanner';
+import { ProfileImageUploader } from '@/components/ui/ProfileImageUploader';
+import { clearDraft, loadDraft, saveDraft } from '@/lib/modal-draft';
+import {
+  MODAL_BTN_PRIMARY_CLS,
+  MODAL_BTN_SECONDARY_CLS,
+  MODAL_INPUT_CLS,
+  MODAL_LABEL_CLS,
+} from '@/components/ui/form-styles';
+import { toFriendlyErrorMessage } from '@/lib/error-message';
 import { getEmployees, createEmployee, updateEmployee, toggleEmployeeStatus, deleteEmployee } from '@/actions/employee';
 import type { EmployeeRole, EmployeeStatus } from '@/generated/prisma/client';
 
@@ -15,7 +31,11 @@ export default function OwnerEmployeesPage() {
   
   const [showModal, setShowModal] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [formData, setFormData] = useState({ name: '', role: 'DOCTOR' as EmployeeRole, specialty: '', joinDate: '', imageUrl: '' });
+  const [empDraftRestored, setEmpDraftRestored] = useState(false);
+  const [isUploadingImage, setIsUploadingImage] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string } | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [formData, setFormData] = useState({ name: '', role: 'DOCTOR' as EmployeeRole, specialty: '', joinDate: '', imageUrl: '', imageKey: '' });
 
   useEffect(() => {
     loadData();
@@ -39,16 +59,11 @@ export default function OwnerEmployeesPage() {
   const selected = staff.find(s => s.id === selectedId);
   const filtered = staff.filter(s => roleFilter === 'All' || s.role === roleFilter);
 
-  const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        setFormData({ ...formData, imageUrl: reader.result as string });
-      };
-      reader.readAsDataURL(file);
+  useEffect(() => {
+    if (showModal) {
+      saveDraft(editingId ? `employee:edit:${editingId}` : 'employee:create', formData);
     }
-  };
+  }, [showModal, editingId, formData]);
 
   const toggleStatus = async (id: string) => {
     try {
@@ -63,37 +78,60 @@ export default function OwnerEmployeesPage() {
   };
 
   const handleSave = async () => {
-    if (!formData.name || !formData.specialty || !formData.joinDate) {
-      toast.error('Mohon lengkapi semua data karyawan.');
+    if (isUploadingImage) {
+      toast.error('Tunggu hingga proses unggah foto selesai.');
+      return;
+    }
+    if (!formData.name.trim() || !formData.specialty.trim() || !formData.joinDate) {
+      toast.error('Nama lengkap, spesialisasi, dan tanggal bergabung wajib diisi.');
       return;
     }
     try {
       if (editingId) {
-        await updateEmployee(editingId, formData);
+        await updateEmployee(editingId, {
+          ...formData,
+          name: formData.name.trim(),
+          specialty: formData.specialty.trim(),
+          imageUrl: formData.imageUrl || null,
+          imageKey: formData.imageKey || null,
+        });
         toast.success('Profil karyawan berhasil diperbarui!');
       } else {
-        await createEmployee(formData);
+        await createEmployee({
+          ...formData,
+          name: formData.name.trim(),
+          specialty: formData.specialty.trim(),
+          imageUrl: formData.imageUrl || null,
+          imageKey: formData.imageKey || null,
+        });
         toast.success('Karyawan baru berhasil ditambahkan!');
       }
+      clearDraft(editingId ? `employee:edit:${editingId}` : 'employee:create');
+      setEmpDraftRestored(false);
       setShowModal(false);
-      setFormData({ name: '', role: 'DOCTOR', specialty: '', joinDate: '', imageUrl: '' });
+      setFormData({ name: '', role: 'DOCTOR', specialty: '', joinDate: '', imageUrl: '', imageKey: '' });
       setEditingId(null);
       await loadData();
+      window.dispatchEvent(new Event('sunrise:profile-updated'));
     } catch (error) {
-      toast.error('Gagal menyimpan data karyawan');
+      toast.error(toFriendlyErrorMessage(error, 'Gagal menyimpan data karyawan.'));
     }
   };
 
-  const handleDelete = async (id: string) => {
-    if (confirm('Yakin ingin menghapus karyawan ini?')) {
-      try {
-        await deleteEmployee(id);
-        if (selectedId === id) setSelectedId(null);
-        toast.success('Karyawan berhasil dihapus.');
-        await loadData();
-      } catch (error) {
-        toast.error('Gagal menghapus karyawan');
-      }
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
+    setIsDeleting(true);
+    try {
+      await deleteEmployee(deleteTarget.id);
+      if (selectedId === deleteTarget.id) setSelectedId(null);
+      toast.success('Karyawan berhasil dihapus.');
+      setDeleteTarget(null);
+      await loadData();
+      window.dispatchEvent(new Event('sunrise:profile-updated'));
+    } catch (error) {
+      toast.error(toFriendlyErrorMessage(error, 'Gagal menghapus karyawan.'));
+    } finally {
+      setIsDeleting(false);
     }
   };
 
@@ -124,38 +162,60 @@ export default function OwnerEmployeesPage() {
   }
 
   return (
-    <div className="p-margin max-w-container-max mx-auto w-full space-y-stack-lg pb-10">
-      {/* Header */}
-      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 border-b border-outline-variant/30 pb-4">
-        <div>
-          <h2 className="font-headline-lg text-headline-lg text-primary flex items-center gap-2">
-            <span className="material-symbols-outlined text-primary text-[32px]">groups</span>
-            Manajemen Karyawan
-          </h2>
-          <p className="font-body-md text-on-surface-variant mt-1">Direktori staf, metrik performa, dan manajemen peran.</p>
-        </div>
-        <div className="flex flex-col sm:flex-row items-center gap-3">
-          <div className="flex items-center gap-2 bg-surface-container-low p-1.5 rounded-xl border border-outline-variant/30">
-            {(['All', 'DOCTOR', 'PHARMACIST', 'RECEPTIONIST', 'THERAPIST'] as const).map(r => (
-              <button
-                key={r}
-                className={`px-3 py-1.5 rounded-lg font-label-md text-[12px] transition-colors ${roleFilter === r ? 'bg-white shadow-sm text-primary' : 'text-on-surface-variant hover:bg-white/50'}`}
-                onClick={() => setRoleFilter(r as FilterRole)}
-              >{r === 'All' ? 'Semua' : formatRole(r as EmployeeRole)}</button>
-            ))}
-          </div>
-          <button 
-            className="bg-primary text-white px-4 py-2.5 rounded-xl font-label-md flex items-center gap-2 hover:bg-primary/90 shadow-md active:scale-95 transition-all"
-            onClick={() => { setEditingId(null); setFormData({ name: '', role: 'DOCTOR', specialty: '', joinDate: new Date().toISOString().split('T')[0], imageUrl: '' }); setShowModal(true); }}
-          >
-            <span className="material-symbols-outlined text-[18px]">person_add</span>
-            Tambah Karyawan
-          </button>
-        </div>
-      </div>
+    <div className="flex flex-col lg:h-screen lg:overflow-hidden w-full">
+      <PageHeader
+        icon="groups"
+        title="Manajemen Karyawan"
+        subtitle="Direktori staf, metrik performa, dan manajemen peran."
+        actions={
+          <>
+            <div className="hidden xl:flex items-center gap-1 bg-surface-container-low p-1 rounded-xl border border-outline-variant/30">
+              {(['All', 'DOCTOR', 'PHARMACIST', 'RECEPTIONIST', 'THERAPIST'] as const).map((r) => (
+                <button
+                  key={r}
+                  className={`px-2.5 py-1 rounded-lg font-label-md text-[11.5px] transition-colors ${
+                    roleFilter === r
+                      ? 'bg-white shadow-sm text-primary'
+                      : 'text-on-surface-variant hover:bg-white/60'
+                  }`}
+                  onClick={() => setRoleFilter(r as FilterRole)}
+                >
+                  {r === 'All' ? 'Semua' : formatRole(r as EmployeeRole)}
+                </button>
+              ))}
+            </div>
+            <button
+              className="bg-primary text-white px-3.5 py-2 rounded-xl font-label-md text-[12.5px] flex items-center gap-1.5 hover:opacity-95 shadow-sm active:scale-95 transition-all"
+              onClick={() => {
+                setEditingId(null);
+                const saved = loadDraft<typeof formData>('employee:create');
+                if (saved && (saved.name || saved.specialty)) {
+                  setFormData({ ...saved, imageKey: saved.imageKey || '' });
+                  setEmpDraftRestored(true);
+                } else {
+                  setFormData({
+                    name: '',
+                    role: 'THERAPIST',
+                    specialty: '',
+                    joinDate: new Date().toISOString().split('T')[0],
+                    imageUrl: '',
+                    imageKey: '',
+                  });
+                  setEmpDraftRestored(false);
+                }
+                setShowModal(true);
+              }}
+            >
+              <span className="material-symbols-outlined text-[17px]">person_add</span>
+              Tambah Karyawan
+            </button>
+          </>
+        }
+      />
 
-      {/* Summary */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-gutter">
+      <div className="flex-1 min-h-0 flex flex-col gap-5 p-5 md:p-6 overflow-hidden">
+      {/* Compact Summary Bento Row */}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-5 shrink-0">
         <div className="glass-card ambient-shadow p-6 rounded-2xl flex items-center gap-4">
           <div className="w-12 h-12 rounded-xl bg-blue-100 flex items-center justify-center">
             <span className="material-symbols-outlined text-blue-600">stethoscope</span>
@@ -194,41 +254,45 @@ export default function OwnerEmployeesPage() {
         </div>
       </div>
 
-      <div className="grid grid-cols-12 gap-gutter">
+      <div className="grid grid-cols-12 gap-5 items-stretch flex-1 min-h-0 overflow-hidden">
         {/* Staff List */}
-        <div className="col-span-12 lg:col-span-5 space-y-3">
-          {filtered.map(s => (
-            <div
-              key={s.id}
-              className={`flex items-center gap-4 p-4 rounded-2xl cursor-pointer transition-all ${selectedId === s.id ? 'glass-card ambient-shadow border-l-4 border-primary' : 'bg-white border border-outline-variant/20 hover:shadow-md'}`}
-              onClick={() => setSelectedId(s.id)}
-            >
-              {s.imageUrl ? (
-                <img alt={s.name} className="w-12 h-12 rounded-full object-cover" src={s.imageUrl} />
-              ) : (
-                <div className="w-12 h-12 rounded-full bg-primary-container flex items-center justify-center text-primary font-bold">{getInitials(s.name)}</div>
-              )}
-              <div className="flex-1 min-w-0">
-                <h4 className="font-body-md font-bold text-on-surface truncate">{s.name}</h4>
-                <p className="text-[11px] text-on-surface-variant">{s.specialty}</p>
+        <div className="col-span-12 lg:col-span-5 flex flex-col min-h-0">
+          <div className="bento-card rounded-2xl p-4 space-y-3 flex-1 min-h-0 flex flex-col overflow-y-auto">
+            {filtered.map(s => (
+              <div
+                key={s.id}
+                className={`flex items-center gap-4 p-4 rounded-2xl cursor-pointer transition-all ${selectedId === s.id ? 'bg-primary-container/25 border-l-4 border-primary shadow-sm' : 'bg-white border border-outline-variant/20 hover:shadow-md'}`}
+                onClick={() => setSelectedId(s.id)}
+              >
+                {s.imageUrl ? (
+                  <img alt={s.name} className="w-12 h-12 rounded-full object-cover" src={s.imageUrl} />
+                ) : (
+                  <div className="w-12 h-12 rounded-full bg-primary-container flex items-center justify-center text-primary font-bold">{getInitials(s.name)}</div>
+                )}
+                <div className="flex-1 min-w-0">
+                  <h4 className="font-body-md font-bold text-on-surface truncate">{s.name}</h4>
+                  <p className="text-[11px] text-on-surface-variant">{s.specialty}</p>
+                </div>
+                <div className="flex flex-col items-end gap-1.5">
+                  <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wider border ${getRoleColor(s.role)}`}>{formatRole(s.role)}</span>
+                  <span className={`w-2 h-2 rounded-full ${s.status === 'ACTIVE' ? 'bg-green-500' : 'bg-orange-400'}`}></span>
+                </div>
               </div>
-              <div className="flex flex-col items-end gap-1.5">
-                <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wider border ${getRoleColor(s.role)}`}>{formatRole(s.role)}</span>
-                <span className={`w-2 h-2 rounded-full ${s.status === 'ACTIVE' ? 'bg-green-500' : 'bg-orange-400'}`}></span>
-              </div>
-            </div>
-          ))}
-          {filtered.length === 0 && (
-            <div className="p-8 text-center text-on-surface-variant bg-white rounded-2xl border border-outline-variant/20">
-              Tidak ada karyawan ditemukan.
-            </div>
-          )}
+            ))}
+            {filtered.length === 0 && (
+              <EmptyStateCard
+                icon="group_off"
+                title="Belum Ada Karyawan"
+                description="Belum ada karyawan pada filter peran ini. Tambahkan karyawan baru untuk memulai."
+              />
+            )}
+          </div>
         </div>
 
         {/* Detail Panel */}
-        <div className="col-span-12 lg:col-span-7">
+        <div className="col-span-12 lg:col-span-7 flex flex-col min-h-0">
           {selected ? (
-            <div className="glass-card ambient-shadow rounded-2xl overflow-hidden sticky top-24">
+            <div className="bento-card rounded-2xl overflow-y-auto flex-1 min-h-0 flex flex-col">
               {/* Profile Header */}
               <div className="bg-gradient-to-br from-[#FFFDF9] to-[#F9F4E8] p-8 border-b border-[#D4AF37]/20 flex items-center gap-6 relative overflow-hidden rounded-t-2xl">
                 {/* Subtle gold gradient accent in background */}
@@ -252,7 +316,7 @@ export default function OwnerEmployeesPage() {
                 </div>
               </div>
 
-              <div className="p-8 space-y-8 bg-white">
+              <div className="p-8 space-y-8 bg-white flex-1 flex flex-col justify-between">
                 {/* Stats */}
                 <div className={`grid ${['DOCTOR', 'THERAPIST'].includes(selected.role) ? 'grid-cols-2' : 'grid-cols-1'} gap-6`}>
                   <div className="bg-[#FFFDF9] p-5 rounded-2xl border border-[#D4AF37]/20 shadow-[0_4px_20px_rgba(212,175,55,0.05)] flex flex-col justify-center relative overflow-hidden group hover:border-[#D4AF37]/50 transition-colors">
@@ -281,7 +345,8 @@ export default function OwnerEmployeesPage() {
                         role: selected.role, 
                         specialty: selected.specialty, 
                         joinDate: new Date(selected.joinDate).toISOString().split('T')[0], 
-                        imageUrl: selected.imageUrl || '' 
+                        imageUrl: selected.imageUrl || '',
+                        imageKey: selected.imageKey || '',
                       });
                       setShowModal(true);
                     }}
@@ -298,7 +363,7 @@ export default function OwnerEmployeesPage() {
                   </button>
                   <button 
                     className="w-14 h-12 flex items-center justify-center rounded-xl bg-white text-[#B76E79] hover:bg-[#FFF5F6] border border-[#B76E79]/40 transition-all shadow-sm hover:-translate-y-0.5"
-                    onClick={() => handleDelete(selected.id)}
+                    onClick={() => setDeleteTarget({ id: selected.id, name: selected.name })}
                     title="Hapus Karyawan"
                   >
                     <span className="material-symbols-outlined text-[20px]">delete</span>
@@ -307,9 +372,12 @@ export default function OwnerEmployeesPage() {
               </div>
             </div>
           ) : (
-            <div className="glass-card ambient-shadow rounded-2xl h-full min-h-[400px] flex flex-col items-center justify-center text-on-surface-variant">
-              <span className="material-symbols-outlined text-[64px] mb-4 text-outline-variant">person_search</span>
-              <p className="font-body-lg">Pilih karyawan untuk melihat detail</p>
+            <div className="glass-card ambient-shadow rounded-2xl flex-1 flex flex-col">
+              <EmptyStateCard
+                icon="person_search"
+                title="Pilih Karyawan"
+                description="Pilih salah satu karyawan di samping untuk melihat detail profil, peran, dan status aktif."
+              />
             </div>
           )}
         </div>
@@ -317,94 +385,129 @@ export default function OwnerEmployeesPage() {
 
       {/* Modal Tambah/Edit */}
       {showModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm">
-          <div className="bg-white rounded-3xl shadow-2xl w-full max-w-[500px] overflow-hidden flex flex-col max-h-[90vh]">
-            <div className="px-6 py-4 border-b border-outline-variant/30 flex justify-between items-center bg-surface-container-low">
-              <h3 className="font-headline-sm text-on-surface">{editingId ? 'Edit Karyawan' : 'Tambah Karyawan Baru'}</h3>
-              <button onClick={() => setShowModal(false)} className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-outline-variant/20 text-on-surface-variant transition-colors">
-                <span className="material-symbols-outlined text-[20px]">close</span>
-              </button>
-            </div>
-            <div className="p-6 overflow-y-auto space-y-4">
-              <div className="flex items-center gap-4 mb-2">
-                {formData.imageUrl ? (
-                  <img alt="Preview" className="w-16 h-16 rounded-full object-cover shadow-sm" src={formData.imageUrl} />
-                ) : (
-                  <div className="w-16 h-16 rounded-full bg-surface-container flex items-center justify-center text-outline">
-                    <span className="material-symbols-outlined text-[24px]">add_a_photo</span>
-                  </div>
-                )}
-                <div>
-                  <label className="text-primary font-label-md cursor-pointer hover:underline">
-                    Unggah Foto Profil
-                    <input type="file" className="hidden" accept="image/*" onChange={handleImageUpload} />
-                  </label>
-                  <p className="text-[11px] text-on-surface-variant mt-1">Opsional. Format JPG, PNG.</p>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[12px] font-bold uppercase tracking-wider text-on-surface-variant mb-1">Nama Lengkap</label>
-                <input 
-                  type="text" 
-                  className="w-full px-4 py-2.5 rounded-xl border border-outline-variant/60 focus:border-primary focus:ring-2 focus:ring-primary/20 outline-none transition-all"
-                  placeholder="Contoh: Dr. Budi Santoso"
-                  value={formData.name}
-                  onChange={(e) => setFormData({...formData, name: e.target.value})}
-                />
-              </div>
-              
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-[12px] font-bold uppercase tracking-wider text-on-surface-variant mb-1">Peran</label>
-                  <select 
-                    className="w-full px-4 py-2.5 rounded-xl border border-outline-variant/60 focus:border-primary focus:ring-2 focus:ring-primary/20 outline-none transition-all bg-white"
-                    value={formData.role}
-                    onChange={(e) => setFormData({...formData, role: e.target.value as EmployeeRole})}
-                  >
-                    <option value="DOCTOR">Dokter</option>
-                    <option value="THERAPIST">Terapis</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[12px] font-bold uppercase tracking-wider text-on-surface-variant mb-1">Tanggal Bergabung</label>
-                  <input 
-                    type="date" 
-                    className="w-full px-4 py-2.5 rounded-xl border border-outline-variant/60 focus:border-primary focus:ring-2 focus:ring-primary/20 outline-none transition-all"
-                    value={formData.joinDate}
-                    onChange={(e) => setFormData({...formData, joinDate: e.target.value})}
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[12px] font-bold uppercase tracking-wider text-on-surface-variant mb-1">Spesialisasi / Deskripsi Peran</label>
-                <input 
-                  type="text" 
-                  className="w-full px-4 py-2.5 rounded-xl border border-outline-variant/60 focus:border-primary focus:ring-2 focus:ring-primary/20 outline-none transition-all"
-                  placeholder="Contoh: Dokter Umum"
-                  value={formData.specialty}
-                  onChange={(e) => setFormData({...formData, specialty: e.target.value})}
-                />
-              </div>
-            </div>
-            <div className="p-6 border-t border-outline-variant/30 bg-surface-container-low flex justify-end gap-3">
-              <button 
-                className="px-5 py-2 rounded-xl font-label-md text-on-surface-variant hover:bg-outline-variant/20 transition-colors"
+        <AppModal
+          title={editingId ? 'Edit Karyawan' : 'Tambah Karyawan Baru'}
+          subtitle="Lengkapi profil dan peran staf klinik."
+          icon="badge"
+          maxWidth="3xl"
+          onClose={() => setShowModal(false)}
+          disableClose={isUploadingImage}
+          footer={
+            <>
+              <button
+                type="button"
+                className={MODAL_BTN_SECONDARY_CLS}
                 onClick={() => setShowModal(false)}
+                disabled={isUploadingImage}
               >
                 Batal
               </button>
-              <button 
-                className="px-5 py-2 rounded-xl font-label-md bg-primary text-white shadow-md hover:bg-primary/90 transition-all active:scale-95"
+              <button
+                type="button"
+                className={MODAL_BTN_PRIMARY_CLS}
                 onClick={handleSave}
+                disabled={isUploadingImage}
               >
-                Simpan
+                <span className="material-symbols-outlined text-[18px]">
+                  {editingId ? 'save' : 'person_add'}
+                </span>
+                {editingId ? 'Simpan Perubahan' : 'Tambah Karyawan'}
               </button>
+            </>
+          }
+        >
+          {empDraftRestored && (
+            <DraftBanner
+              onClear={() => {
+                clearDraft(editingId ? `employee:edit:${editingId}` : 'employee:create');
+                setEmpDraftRestored(false);
+                if (!editingId) {
+                  setFormData({
+                    name: '',
+                    role: 'THERAPIST',
+                    specialty: '',
+                    joinDate: new Date().toISOString().split('T')[0],
+                    imageUrl: '',
+                    imageKey: '',
+                  });
+                }
+              }}
+            />
+          )}
+
+          <ProfileImageUploader
+            imageUrl={formData.imageUrl}
+            imageKey={formData.imageKey}
+            initials={formData.name ? getInitials(formData.name) : undefined}
+            onUploadingChange={setIsUploadingImage}
+            onChange={({ imageUrl, imageKey }) =>
+              setFormData((prev) => ({ ...prev, imageUrl, imageKey }))
+            }
+          />
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className={MODAL_LABEL_CLS}>Nama Lengkap *</label>
+              <input
+                type="text"
+                className={MODAL_INPUT_CLS}
+                placeholder="Contoh: dr. Budi Santoso"
+                value={formData.name}
+                onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+              />
+            </div>
+            <div>
+              <label className={MODAL_LABEL_CLS}>Spesialisasi / Deskripsi Peran *</label>
+              <input
+                type="text"
+                className={MODAL_INPUT_CLS}
+                placeholder="Contoh: Beauty Doctor / Terapis Facial / Compounding"
+                value={formData.specialty}
+                onChange={(e) => setFormData({ ...formData, specialty: e.target.value })}
+              />
+            </div>
+            <div>
+              <label className={MODAL_LABEL_CLS}>Peran *</label>
+              <AppSelect
+                value={formData.role}
+                onChange={(val) => setFormData({ ...formData, role: val as EmployeeRole })}
+                options={[
+                  { value: 'DOCTOR', label: 'Dokter' },
+                  { value: 'THERAPIST', label: 'Terapis' },
+                  { value: 'PHARMACIST', label: 'Apoteker' },
+                  { value: 'RECEPTIONIST', label: 'Kasir / Resepsionis' },
+                ]}
+              />
+            </div>
+            <div>
+              <label className={MODAL_LABEL_CLS}>Tanggal Bergabung *</label>
+              <AppDatePicker
+                value={formData.joinDate}
+                onChange={(val) => setFormData({ ...formData, joinDate: val })}
+                placeholder="Pilih tanggal bergabung"
+                minYear={2010}
+                maxYear={new Date().getFullYear() + 1}
+              />
             </div>
           </div>
-        </div>
+        </AppModal>
       )}
+      {deleteTarget && (
+        <ConfirmDialog
+          title="Hapus Karyawan?"
+          description={
+            <>
+              Data karyawan <strong>{deleteTarget.name}</strong> akan dihapus permanen dari sistem.
+              Tindakan ini tidak dapat dibatalkan.
+            </>
+          }
+          confirmLabel="Ya, Hapus"
+          isLoading={isDeleting}
+          onConfirm={confirmDelete}
+          onCancel={() => setDeleteTarget(null)}
+        />
+      )}
+      </div>
     </div>
   );
 }

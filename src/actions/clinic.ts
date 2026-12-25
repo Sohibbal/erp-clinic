@@ -1,6 +1,8 @@
 'use server'
 
 import prisma from '@/lib/prisma'
+import { requireActiveSession } from '@/lib/session'
+import { sortOperatingHours, timeToMinutes } from '@/lib/booking-utils'
 
 // ============================================================
 // CLINIC — Server Actions (Profile & Operating Hours)
@@ -8,16 +10,15 @@ import prisma from '@/lib/prisma'
 
 export async function getClinicProfile() {
   const clinic = await prisma.clinic.findFirst({
-    include: { operatingHours: { orderBy: { dayOfWeek: 'asc' } } },
+    include: { operatingHours: true },
   })
 
   if (!clinic) {
-    // Create default clinic if none exists
-    return prisma.clinic.create({
+    const created = await prisma.clinic.create({
       data: {
-        name: 'Sunrise Clinic',
-        address: 'Jl. Sudirman No. 123, Jakarta Selatan, 12930',
-        phone: '+62 21-5555-8899',
+        name: 'Sunrise Healthy Skin & Anti Aging',
+        address: 'Jl. Sei Rumbai, Kota Lama, Kunto Darussalam, Rokan Hulu, Riau',
+        phone: '082362187886',
         email: 'info@sunrise-clinic.co.id',
         licenseNumber: 'SIP-2023-JKT-00412',
         operatingHours: {
@@ -34,9 +35,16 @@ export async function getClinicProfile() {
       },
       include: { operatingHours: true },
     })
+    return {
+      ...created,
+      operatingHours: sortOperatingHours(created.operatingHours),
+    }
   }
 
-  return clinic
+  return {
+    ...clinic,
+    operatingHours: sortOperatingHours(clinic.operatingHours),
+  }
 }
 
 export async function updateClinicProfile(data: {
@@ -45,6 +53,7 @@ export async function updateClinicProfile(data: {
   phone: string
   email: string
 }) {
+  const actor = await requireActiveSession(['OWNER'])
   const clinic = await prisma.clinic.findFirst()
   if (!clinic) throw new Error('Clinic not found')
 
@@ -55,6 +64,7 @@ export async function updateClinicProfile(data: {
 
   await prisma.auditLog.create({
     data: {
+      userId: actor.userId,
       action: 'UPDATE',
       entityType: 'Clinic',
       entityId: clinic.id,
@@ -74,11 +84,20 @@ export async function updateOperatingHours(
     isOpen: boolean
   }[]
 ) {
+  await requireActiveSession(['OWNER'])
   const clinic = await prisma.clinic.findFirst()
   if (!clinic) throw new Error('Clinic not found')
 
-  // Upsert each day
   for (const hour of hours) {
+    if (hour.isOpen) {
+      const openMin = timeToMinutes(hour.openTime)
+      const closeMin = timeToMinutes(hour.closeTime)
+      if (openMin < 0 || closeMin <= openMin) {
+        throw new Error(
+          `Jam tutup hari ${hour.dayOfWeek} harus lebih besar dari jam buka.`
+        )
+      }
+    }
     await prisma.operatingHours.upsert({
       where: {
         clinicId_dayOfWeek: {
@@ -101,7 +120,8 @@ export async function updateOperatingHours(
     })
   }
 
-  return prisma.operatingHours.findMany({
+  const updated = await prisma.operatingHours.findMany({
     where: { clinicId: clinic.id },
   })
+  return sortOperatingHours(updated)
 }

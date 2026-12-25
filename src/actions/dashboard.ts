@@ -1,15 +1,23 @@
 'use server'
 
 import prisma from '@/lib/prisma'
+import { requireActiveSession } from '@/lib/session'
+import { LOW_STOCK_THRESHOLD } from '@/lib/stock'
+import { toDateKey } from '@/lib/booking-utils'
 
 // ============================================================
 // DASHBOARD — Server Actions (Aggregation queries)
 // ============================================================
 
 export async function getOwnerDashboardStats() {
+  await requireActiveSession(['OWNER'])
+
   const today = new Date()
   today.setHours(0, 0, 0, 0)
   const thisMonth = new Date(today.getFullYear(), today.getMonth(), 1)
+  const todayUtcKey = toDateKey(today)
+  const todayUtcStart = new Date(`${todayUtcKey}T00:00:00.000Z`)
+  const tomorrowUtcStart = new Date(todayUtcStart.getTime() + 24 * 60 * 60 * 1000)
 
   const [
     totalPatients,
@@ -22,7 +30,9 @@ export async function getOwnerDashboardStats() {
     outOfStock,
     lowStock,
     allPaidTransactions,
-    thisMonthPaidTransactions
+    thisMonthPaidTransactions,
+    todayBookingsCount,
+    upcomingBookingsCount,
   ] = await Promise.all([
     prisma.patient.count(),
     prisma.employee.count({ where: { status: 'ACTIVE' } }),
@@ -41,69 +51,92 @@ export async function getOwnerDashboardStats() {
     prisma.product.count({ where: { stockStatus: 'LOW_STOCK' } }),
     prisma.transaction.findMany({
       where: { status: 'PAID' },
-      include: { items: { include: { service: { select: { name: true, doctorFeeType: true, doctorFeeValue: true, therapistFeeType: true, therapistFeeValue: true } } } } }
+      include: {
+        items: {
+          select: {
+            itemType: true,
+            quantity: true,
+            doctorFee: true,
+            therapistFee: true,
+            itemName: true,
+            service: { select: { name: true } },
+          },
+        },
+      },
     }),
     prisma.transaction.findMany({
       where: { status: 'PAID', createdAt: { gte: thisMonth } },
-      include: { items: { include: { service: { select: { doctorFeeType: true, doctorFeeValue: true, therapistFeeType: true, therapistFeeValue: true } } } } }
+      include: {
+        items: {
+          select: {
+            doctorFee: true,
+            therapistFee: true,
+          },
+        },
+      },
+    }),
+    prisma.booking.count({
+      where: {
+        bookingDate: { gte: todayUtcStart, lt: tomorrowUtcStart },
+        status: { in: ['BOOKED', 'CONFIRMED', 'CHECKED_IN'] },
+      },
+    }),
+    prisma.booking.count({
+      where: {
+        bookingDate: { gte: todayUtcStart },
+        status: { in: ['BOOKED', 'CONFIRMED'] },
+      },
     }),
   ])
 
-  // Helper to calculate expense for a list of transactions
-  const calculateExpense = (txs: any[]) => {
-    let expense = 0;
+  // ALWAYS use locked snapshot doctorFee & therapistFee from TransactionItem (matches Payroll exactly!)
+  const calculateSnapshotExpense = (
+    txs: { items: { doctorFee: unknown; therapistFee: unknown }[] }[]
+  ) => {
+    let expense = 0
     for (const tx of txs) {
       for (const item of tx.items) {
-        if (item.service) {
-          const s = item.service;
-          const basePrice = Number(item.unitPrice) * item.quantity;
-          let docFee = 0, therFee = 0;
-          if (s.doctorFeeType === 'PERCENTAGE') docFee = basePrice * (Number(s.doctorFeeValue || 0) / 100);
-          else if (s.doctorFeeType === 'FIXED') docFee = Number(s.doctorFeeValue || 0) * item.quantity;
-          if (s.therapistFeeType === 'PERCENTAGE') therFee = basePrice * (Number(s.therapistFeeValue || 0) / 100);
-          else if (s.therapistFeeType === 'FIXED') therFee = Number(s.therapistFeeValue || 0) * item.quantity;
-          expense += (docFee + therFee);
-        }
+        expense += Number(item.doctorFee || 0) + Number(item.therapistFee || 0)
       }
     }
-    return expense;
-  };
+    return Math.round(expense)
+  }
 
-  const totalExpense = calculateExpense(allPaidTransactions);
-  const monthlyExpense = calculateExpense(thisMonthPaidTransactions);
-  const totalRevenue = Number(totalRevenueAgg._sum.totalAmount || 0);
-  const monthlyRevenue = Number(monthlyRevenueAgg._sum.totalAmount || 0);
+  const totalExpense = calculateSnapshotExpense(allPaidTransactions)
+  const monthlyExpense = calculateSnapshotExpense(thisMonthPaidTransactions)
+  const totalRevenue = Number(totalRevenueAgg._sum.totalAmount || 0)
+  const monthlyRevenue = Number(monthlyRevenueAgg._sum.totalAmount || 0)
 
-  // Calculate Top Service and Top Payment Method
-  const serviceCounts: Record<string, number> = {};
-  const paymentCounts: Record<string, number> = {};
-  
+  const serviceCounts: Record<string, number> = {}
+  const paymentCounts: Record<string, number> = {}
+
   for (const tx of allPaidTransactions) {
     if (tx.paymentMethod) {
-      paymentCounts[tx.paymentMethod] = (paymentCounts[tx.paymentMethod] || 0) + 1;
+      paymentCounts[tx.paymentMethod] = (paymentCounts[tx.paymentMethod] || 0) + 1
     }
     for (const item of tx.items) {
-      if (item.service) {
-        serviceCounts[item.service.name] = (serviceCounts[item.service.name] || 0) + item.quantity;
+      if (item.itemType === 'SERVICE') {
+        const label = item.service?.name || item.itemName
+        serviceCounts[label] = (serviceCounts[label] || 0) + item.quantity
       }
     }
   }
 
-  let topService = "Belum Ada";
-  let maxServiceCount = 0;
+  let topService = 'Belum Ada'
+  let maxServiceCount = 0
   for (const [name, count] of Object.entries(serviceCounts)) {
     if (count > maxServiceCount) {
-      maxServiceCount = count;
-      topService = name;
+      maxServiceCount = count
+      topService = name
     }
   }
 
-  let topPayment = "Belum Ada";
-  let maxPaymentCount = 0;
+  let topPayment = 'Belum Ada'
+  let maxPaymentCount = 0
   for (const [method, count] of Object.entries(paymentCounts)) {
     if (count > maxPaymentCount) {
-      maxPaymentCount = count;
-      topPayment = method.replace(/_/g, ' ');
+      maxPaymentCount = count
+      topPayment = method.replace(/_/g, ' ')
     }
   }
 
@@ -125,6 +158,8 @@ export async function getOwnerDashboardStats() {
     topServiceCount: maxServiceCount,
     topPayment,
     topPaymentCount: maxPaymentCount,
+    todayBookingsCount,
+    upcomingBookingsCount,
   }
 }
 
@@ -133,13 +168,26 @@ export async function getRevenueReport(filters?: {
   status?: string
   search?: string
 }) {
+  await requireActiveSession(['OWNER'])
+
   const where: Record<string, unknown> = {}
 
   if (filters?.method && filters.method !== 'All') {
     where.paymentMethod = filters.method
   }
   if (filters?.status && filters.status !== 'All') {
-    where.status = filters.status === 'Paid' ? 'PAID' : 'PENDING'
+    const statusMap: Record<string, string> = {
+      Paid: 'PAID',
+      PAID: 'PAID',
+      Pending: 'PENDING',
+      PENDING: 'PENDING',
+      Cancelled: 'CANCELLED',
+      CANCELLED: 'CANCELLED',
+      Refunded: 'REFUNDED',
+      REFUNDED: 'REFUNDED',
+    }
+    const mapped = statusMap[filters.status]
+    if (mapped) where.status = mapped
   }
   if (filters?.search) {
     where.OR = [
@@ -152,29 +200,31 @@ export async function getRevenueReport(filters?: {
     where,
     include: {
       patient: { select: { name: true } },
-      items: { select: { itemName: true } },
+      items: { select: { itemName: true, quantity: true, itemType: true } },
     },
     orderBy: { createdAt: 'desc' },
   })
 
   const totalRevenue = transactions
-    .filter(tx => tx.status === 'PAID')
+    .filter((tx) => tx.status === 'PAID')
     .reduce((sum, tx) => sum + Number(tx.totalAmount), 0)
 
   const totalPending = transactions
-    .filter(tx => tx.status === 'PENDING')
+    .filter((tx) => tx.status === 'PENDING')
     .reduce((sum, tx) => sum + Number(tx.totalAmount), 0)
 
   return {
     transactions: JSON.parse(JSON.stringify(transactions)),
     totalRevenue,
     totalPending,
-    paidCount: transactions.filter(tx => tx.status === 'PAID').length,
-    pendingCount: transactions.filter(tx => tx.status === 'PENDING').length,
+    paidCount: transactions.filter((tx) => tx.status === 'PAID').length,
+    pendingCount: transactions.filter((tx) => tx.status === 'PENDING').length,
   }
 }
 
 export async function getGlobalReport() {
+  await requireActiveSession(['OWNER'])
+
   const [
     paidTransactions,
     pendingRevenue,
@@ -197,10 +247,10 @@ export async function getGlobalReport() {
     }),
     prisma.product.count(),
     prisma.product.aggregate({ _sum: { stock: true } }),
-    // Total asset value requires raw SQL or application-level calc
     prisma.product.findMany({ select: { stock: true, price: true } }),
     prisma.product.count({ where: { stockStatus: 'OUT_OF_STOCK' } }),
-    prisma.product.count({ where: { stock: { gt: 0, lte: 10 } } }),
+    // Unified threshold matching calculateStockStatus (<= LOW_STOCK_THRESHOLD)
+    prisma.product.count({ where: { stock: { gt: 0, lte: LOW_STOCK_THRESHOLD } } }),
     prisma.patient.count(),
     prisma.employee.count({ where: { status: 'ACTIVE' } }),
   ])
@@ -225,67 +275,45 @@ export async function getGlobalReport() {
 }
 
 export async function getRevenueChartData(year?: number) {
-  const currentYear = year || new Date().getFullYear();
-  const startOfYear = new Date(currentYear, 0, 1);
-  const endOfYear = new Date(currentYear, 11, 31, 23, 59, 59);
+  await requireActiveSession(['OWNER'])
+
+  const currentYear = year || new Date().getFullYear()
+  const startOfYear = new Date(currentYear, 0, 1)
+  const endOfYear = new Date(currentYear, 11, 31, 23, 59, 59)
 
   const transactions = await prisma.transaction.findMany({
     where: {
       status: 'PAID',
       createdAt: {
         gte: startOfYear,
-        lte: endOfYear
-      }
+        lte: endOfYear,
+      },
     },
     include: {
       items: {
-        include: {
-          service: {
-            select: {
-              doctorFeeType: true,
-              doctorFeeValue: true,
-              therapistFeeType: true,
-              therapistFeeValue: true
-            }
-          }
-        }
-      }
-    }
-  });
+        select: {
+          doctorFee: true,
+          therapistFee: true,
+        },
+      },
+    },
+  })
 
-  const monthNames = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agt", "Sep", "Okt", "Nov", "Des"];
-  const monthlyData = monthNames.map(name => ({ name, pemasukan: 0, pengeluaran: 0 }));
+  const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agt', 'Sep', 'Okt', 'Nov', 'Des']
+  const monthlyData = monthNames.map((name) => ({ name, pemasukan: 0, pengeluaran: 0 }))
 
   for (const tx of transactions) {
-    const monthIndex = new Date(tx.createdAt).getMonth();
-    monthlyData[monthIndex].pemasukan += Number(tx.totalAmount || 0);
-    
-    let totalFeeExpense = 0;
+    const monthIndex = new Date(tx.createdAt).getMonth()
+    monthlyData[monthIndex].pemasukan += Number(tx.totalAmount || 0)
+
+    // ALWAYS use locked snapshot doctorFee & therapistFee (matches Payroll!)
+    let totalFeeExpense = 0
     for (const item of tx.items) {
-      if (item.service) {
-        const s = item.service;
-        const basePrice = Number(item.unitPrice) * item.quantity;
-        
-        let doctorFee = 0;
-        if (s.doctorFeeType === 'PERCENTAGE') {
-          doctorFee = basePrice * (Number(s.doctorFeeValue || 0) / 100);
-        } else if (s.doctorFeeType === 'FIXED') {
-          doctorFee = Number(s.doctorFeeValue || 0) * item.quantity;
-        }
-
-        let therapistFee = 0;
-        if (s.therapistFeeType === 'PERCENTAGE') {
-          therapistFee = basePrice * (Number(s.therapistFeeValue || 0) / 100);
-        } else if (s.therapistFeeType === 'FIXED') {
-          therapistFee = Number(s.therapistFeeValue || 0) * item.quantity;
-        }
-
-        totalFeeExpense += (doctorFee + therapistFee);
-      }
+      totalFeeExpense += Number(item.doctorFee || 0) + Number(item.therapistFee || 0)
     }
 
-    monthlyData[monthIndex].pengeluaran += totalFeeExpense;
+    monthlyData[monthIndex].pengeluaran += Math.round(totalFeeExpense)
   }
 
-  return monthlyData;
+  return monthlyData
 }

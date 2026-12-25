@@ -1,14 +1,7 @@
 import { PrismaClient } from '../src/generated/prisma/client'
+import { hashPassword } from '../src/lib/password'
 
 const prisma = new PrismaClient()
-
-async function hashPassword(password: string): Promise<string> {
-  const encoder = new TextEncoder()
-  const data = encoder.encode(password)
-  const hashBuffer = await crypto.subtle.digest('SHA-256', data)
-  const hashArray = Array.from(new Uint8Array(hashBuffer))
-  return hashArray.map(b => b.toString(16).padStart(2, '0')).join('')
-}
 
 async function main() {
   console.log('🌱 Starting database seed...')
@@ -82,7 +75,7 @@ async function main() {
       update: {},
       create: {
         email: 'owner@sunrise.com',
-        passwordHash: await hashPassword('aura123'),
+        passwordHash: hashPassword('owner123'),
         role: 'OWNER',
         isActive: true,
         employeeId: 'emp-owner'
@@ -93,7 +86,7 @@ async function main() {
       update: {},
       create: {
         email: 'kasir@sunrise.com',
-        passwordHash: await hashPassword('aura123'),
+        passwordHash: hashPassword('kasir123'),
         role: 'KASIR',
         isActive: true,
         employeeId: 'emp-kasir',
@@ -104,7 +97,7 @@ async function main() {
       update: {},
       create: {
         email: 'apoteker@sunrise.com',
-        passwordHash: await hashPassword('aura123'),
+        passwordHash: hashPassword('apoteker123'),
         role: 'APOTEKER',
         isActive: true,
         employeeId: 'emp-apoteker',

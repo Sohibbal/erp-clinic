@@ -1,13 +1,13 @@
 import { ApotekerSideNavBar } from '../../features/apoteker/components/ApotekerSideNavBar';
+import { SidebarMainContent, SidebarProvider } from '../../components/layout/SidebarContext';
 
 export default function ApotekerLayout({ children }: { children: React.ReactNode }) {
   return (
-    <div className="bg-background text-on-surface font-body-md min-h-screen flex overflow-x-hidden">
-      <ApotekerSideNavBar />
-      <main className="ml-64 flex-1 flex flex-col min-h-screen relative">
-
-        {children}
-      </main>
-    </div>
+    <SidebarProvider>
+      <div className="bg-background text-on-surface font-body-md min-h-screen flex overflow-x-hidden">
+        <ApotekerSideNavBar />
+        <SidebarMainContent>{children}</SidebarMainContent>
+      </div>
+    </SidebarProvider>
   );
 }

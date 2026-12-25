@@ -1,4 +1,5 @@
 import { SideNavBar } from '../../components/layout/SideNavBar';
+import { SidebarMainContent, SidebarProvider } from '../../components/layout/SidebarContext';
 
 export default function DashboardLayout({
   children,
@@ -6,12 +7,11 @@ export default function DashboardLayout({
   children: React.ReactNode;
 }) {
   return (
-    <div className="bg-background text-on-surface font-body-md min-h-screen flex print:bg-white">
-      <SideNavBar />
-      <main className="ml-64 flex-1 flex flex-col min-h-screen relative print:ml-0 print:p-0 print:w-full">
-
-        {children}
-      </main>
-    </div>
+    <SidebarProvider>
+      <div className="bg-background text-on-surface font-body-md min-h-screen flex print:bg-white">
+        <SideNavBar />
+        <SidebarMainContent>{children}</SidebarMainContent>
+      </div>
+    </SidebarProvider>
   );
 }

@@ -1,17 +1,24 @@
 'use server'
 
 import prisma from '@/lib/prisma'
+import { requireActiveSession } from '@/lib/session'
+import { formatServiceItemsSummary, resolveTransactionHandlers } from '@/lib/transaction-utils'
 
 // ============================================================
 // MEDICAL RECORD — Server Actions
 // ============================================================
 
 export async function getPatientsWithMedicalRecords() {
+  await requireActiveSession(['OWNER', 'KASIR'])
+
   const patients = await prisma.patient.findMany({
     where: {
       transactions: {
-        some: {} // Has at least 1 transaction
-      }
+        some: {
+          status: 'PAID',
+          transactionType: 'CLINIC_SERVICE',
+        },
+      },
     },
     select: {
       id: true,
@@ -20,63 +27,66 @@ export async function getPatientsWithMedicalRecords() {
       nik: true,
     },
     orderBy: {
-      name: 'asc'
-    }
+      name: 'asc',
+    },
   })
-  
+
   return JSON.parse(JSON.stringify(patients))
 }
 
 export async function getMedicalRecordsByPatient(patientId: string) {
+  await requireActiveSession(['OWNER', 'KASIR'])
+
+  // Only include PAID clinic service transactions (exclude PENDING & RETAIL)
   const transactions = await prisma.transaction.findMany({
-    where: { patientId },
+    where: {
+      patientId,
+      status: 'PAID',
+      transactionType: 'CLINIC_SERVICE',
+    },
     include: {
       patient: {
         select: {
           queues: {
-            include: { doctor: { select: { name: true } }, therapist: { select: { name: true } } }
-          }
-        }
+            include: { doctor: { select: { name: true } }, therapist: { select: { name: true } } },
+          },
+        },
+      },
+      queue: {
+        include: {
+          doctor: { select: { name: true } },
+          therapist: { select: { name: true } },
+        },
       },
       medicalRecords: {
-        include: { doctor: { select: { name: true } } }
+        include: {
+          doctor: { select: { name: true } },
+          therapist: { select: { name: true } },
+        },
       },
       items: {
         include: {
           service: { select: { name: true } },
-          product: { select: { name: true } }
-        }
-      }
+          product: { select: { name: true } },
+        },
+      },
     },
-    orderBy: { createdAt: 'desc' }
+    orderBy: { createdAt: 'desc' },
   })
 
-  const mappedRecords = transactions.map(tx => {
-    const record = tx.medicalRecords[0];
-    const services = tx.items.filter(i => i.itemType === 'SERVICE');
-    const transactionDesc = services.length > 0
-        ? services.map(i => i.service?.name || i.itemName).join(', ')
-        : 'Hanya Pembelian Produk';
+  const mappedRecords = transactions.map((tx) => {
+    const record = tx.medicalRecords[0]
+    const services = tx.items.filter((i) => i.itemType === 'SERVICE')
+    const transactionDesc = formatServiceItemsSummary(services, 'Hanya Pembelian Produk')
 
-    const txTime = new Date(tx.createdAt).getTime();
-    const matchedQueue = tx.patient?.queues?.reduce((closest: any, q: any) => {
-      const qTime = new Date(q.createdAt).getTime();
-      if (!closest || Math.abs(qTime - txTime) < Math.abs(new Date(closest.createdAt).getTime() - txTime)) {
-        return q;
-      }
-      return closest;
-    }, null);
-
-    const doctorName = record?.doctor?.name || matchedQueue?.doctor?.name;
-    const therapistName = matchedQueue?.therapist?.name;
-    
-    const handlers = [];
-    if (doctorName) handlers.push(`Dr. ${doctorName.replace('Dr. ', '')}`);
-    if (therapistName) handlers.push(therapistName);
-    const handledBy = handlers.length > 0 ? handlers.join(' & ') : null;
+    const { doctorName, therapistName } = resolveTransactionHandlers(tx)
+    const handlers: string[] = []
+    if (doctorName) handlers.push(`Dr. ${doctorName.replace(/^Dr\.\s*/i, '')}`)
+    if (therapistName) handlers.push(therapistName)
+    const handledBy = handlers.length > 0 ? handlers.join(' & ') : null
 
     return {
-      id: tx.id, // We use transaction ID as the key now
+      id: tx.id,
       patientId,
       visitDate: tx.createdAt,
       doctor: record?.doctor || null,
@@ -84,8 +94,9 @@ export async function getMedicalRecordsByPatient(patientId: string) {
       anamnesis: record?.anamnesis || '',
       diagnosis: record?.diagnosis || '',
       treatment: record?.treatment || '',
+      notes: tx.notes || record?.notes || '',
       transactionDesc,
-      hasRecord: !!record
+      hasRecord: !!record,
     }
   })
 
@@ -93,81 +104,116 @@ export async function getMedicalRecordsByPatient(patientId: string) {
 }
 
 export async function saveMedicalRecord(data: {
-  transactionId: string;
-  patientId: string;
-  anamnesis: string;
-  diagnosis: string;
-  treatment: string;
+  transactionId: string
+  patientId: string
+  anamnesis: string
+  diagnosis: string
+  treatment: string
 }) {
-  const existing = await prisma.medicalRecord.findFirst({
-    where: { transactionId: data.transactionId }
-  });
+  const actor = await requireActiveSession(['OWNER', 'KASIR'])
 
-  if (existing) {
-    const record = await prisma.medicalRecord.update({
-      where: { id: existing.id },
-      data: {
-        anamnesis: data.anamnesis,
-        diagnosis: data.diagnosis,
-        treatment: data.treatment
-      }
-    });
-    
-    await prisma.auditLog.create({
-      data: {
-        action: 'UPDATE',
-        entityType: 'MedicalRecord',
-        entityId: record.id,
-        newValue: JSON.stringify({ updatedFields: ['anamnesis', 'diagnosis', 'treatment'] }),
-      },
+  const record = await prisma.$transaction(async (tx) => {
+    const existing = await tx.medicalRecord.findFirst({
+      where: { transactionId: data.transactionId },
     })
-    
-    return record;
-  } else {
-    // Try to find the latest queue to link the doctor
-    const latestQueue = await prisma.queue.findFirst({
-      where: { patientId: data.patientId },
-      orderBy: { createdAt: 'desc' },
-    });
 
-    const record = await prisma.medicalRecord.create({
-      data: {
-        patientId: data.patientId,
-        transactionId: data.transactionId,
-        doctorId: latestQueue?.doctorId || null,
-        visitDate: new Date(),
-        anamnesis: data.anamnesis,
-        diagnosis: data.diagnosis,
-        treatment: data.treatment
+    let saved
+    if (existing) {
+      saved = await tx.medicalRecord.update({
+        where: { id: existing.id },
+        data: {
+          anamnesis: data.anamnesis,
+          diagnosis: data.diagnosis,
+          treatment: data.treatment,
+        },
+      })
+
+      await tx.auditLog.create({
+        data: {
+          userId: actor.userId,
+          action: 'UPDATE',
+          entityType: 'MedicalRecord',
+          entityId: saved.id,
+          newValue: JSON.stringify({ updatedFields: ['anamnesis', 'diagnosis', 'treatment'] }),
+        },
+      })
+    } else {
+      const txRow = await tx.transaction.findUnique({
+        where: { id: data.transactionId },
+        include: { queue: true },
+      })
+
+      if (!txRow) {
+        throw new Error('Transaksi referensi untuk rekam medis tidak ditemukan.')
       }
-    });
+      if (txRow.patientId && txRow.patientId !== data.patientId) {
+        throw new Error('Transaksi tidak sesuai dengan pasien yang dipilih.')
+      }
 
-    await prisma.auditLog.create({
-      data: {
-        action: 'CREATE',
-        entityType: 'MedicalRecord',
-        entityId: record.id,
-        newValue: JSON.stringify({ message: 'Auto-created during save' }),
-      },
+      let doctorId = txRow?.queue?.doctorId || null
+      let therapistId = txRow?.queue?.therapistId || null
+
+      if (!txRow?.queueId) {
+        const latestQueue = await tx.queue.findFirst({
+          where: { patientId: data.patientId },
+          orderBy: { createdAt: 'desc' },
+        })
+        doctorId = latestQueue?.doctorId || null
+        therapistId = latestQueue?.therapistId || null
+      }
+
+      saved = await tx.medicalRecord.create({
+        data: {
+          patientId: data.patientId,
+          transactionId: data.transactionId,
+          doctorId,
+          therapistId,
+          visitDate: txRow?.createdAt || new Date(),
+          anamnesis: data.anamnesis,
+          diagnosis: data.diagnosis,
+          treatment: data.treatment,
+        },
+      })
+
+      await tx.auditLog.create({
+        data: {
+          userId: actor.userId,
+          action: 'CREATE',
+          entityType: 'MedicalRecord',
+          entityId: saved.id,
+          newValue: JSON.stringify({ message: 'Auto-created during save' }),
+        },
+      })
+    }
+
+    await tx.patient.update({
+      where: { id: data.patientId },
+      data: { status: 'RETURNING' },
     })
-    
-    return record;
-  }
+
+    return saved
+  })
+
+  return JSON.parse(JSON.stringify(record))
 }
 
 export async function createMedicalRecord(data: {
   patientId: string
   doctorId?: string
+  therapistId?: string
   transactionId?: string
   anamnesis?: string
   diagnosis?: string
   treatment?: string
   notes?: string
 }) {
+  const actor = await requireActiveSession(['OWNER', 'KASIR'])
+
   const record = await prisma.medicalRecord.create({
     data: {
       patientId: data.patientId,
       doctorId: data.doctorId || null,
+      therapistId: data.therapistId || null,
       transactionId: data.transactionId || null,
       visitDate: new Date(),
       anamnesis: data.anamnesis || null,
@@ -180,7 +226,6 @@ export async function createMedicalRecord(data: {
     },
   })
 
-  // Update patient status to RETURNING after first visit
   await prisma.patient.update({
     where: { id: data.patientId },
     data: { status: 'RETURNING' },
@@ -188,6 +233,7 @@ export async function createMedicalRecord(data: {
 
   await prisma.auditLog.create({
     data: {
+      userId: actor.userId,
       action: 'CREATE',
       entityType: 'MedicalRecord',
       entityId: record.id,
@@ -195,7 +241,7 @@ export async function createMedicalRecord(data: {
     },
   })
 
-  return record
+  return JSON.parse(JSON.stringify(record))
 }
 
 export async function updateMedicalRecord(
@@ -207,6 +253,7 @@ export async function updateMedicalRecord(
     notes?: string
   }
 ) {
+  const actor = await requireActiveSession(['OWNER', 'KASIR'])
   const oldRecord = await prisma.medicalRecord.findUnique({ where: { id } })
 
   const record = await prisma.medicalRecord.update({
@@ -216,6 +263,7 @@ export async function updateMedicalRecord(
 
   await prisma.auditLog.create({
     data: {
+      userId: actor.userId,
       action: 'UPDATE',
       entityType: 'MedicalRecord',
       entityId: id,
@@ -224,5 +272,5 @@ export async function updateMedicalRecord(
     },
   })
 
-  return record
+  return JSON.parse(JSON.stringify(record))
 }

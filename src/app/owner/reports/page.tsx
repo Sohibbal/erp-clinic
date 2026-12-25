@@ -5,6 +5,7 @@ import { getOwnerDashboardStats, getRevenueChartData } from '@/actions/dashboard
 import { getEmployeePerformance } from '@/actions/employee';
 import { getTransactions } from '@/actions/transaction';
 import { formatCurrency } from '@/lib/utils';
+import { formatServiceItemsSummary } from '@/lib/transaction-utils';
 import { toast } from 'sonner';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts';
 
@@ -269,7 +270,7 @@ export default function OwnerReportsPage() {
                       <td className="px-4 py-3 font-mono text-[#7D7058]">{tx.invoiceId}</td>
                       <td className="px-4 py-3 font-bold text-[#3E3626]">{tx.patient?.name || 'Umum'}</td>
                       <td className="px-4 py-3 text-[#3E3626]">
-                        {servicesList.length > 0 ? servicesList.map((s: any) => s.service?.name || s.itemName).join(', ') : 'Produk Saja'}
+                        {formatServiceItemsSummary(servicesList)}
                       </td>
                       <td className="px-4 py-3 font-bold text-[#3E3626] text-right">{formatCurrency(Number(tx.totalAmount || 0))}</td>
                     </tr>

@@ -5,6 +5,8 @@ import { toast } from 'sonner';
 import Link from 'next/link';
 import { getTransactions } from '@/actions/transaction';
 import { formatCurrency } from '@/lib/utils';
+import { formatServiceItemsSummary, resolveTransactionHandlers } from '@/lib/transaction-utils';
+import { PageHeader } from '@/components/layout/PageHeader';
 import type { PaymentMethod, TransactionStatus } from '@/generated/prisma/client';
 
 type FilterEmployee = 'All' | 'Dokter' | 'Terapis' | 'Dokter & Terapis';
@@ -70,21 +72,7 @@ export default function OwnerPayrollPage() {
     if (search && !(tx.patient?.name?.toLowerCase() || '').includes(search.toLowerCase()) && !tx.invoiceId.toLowerCase().includes(search.toLowerCase())) return false;
     
     // Calculate handler for this tx
-    const txTime = new Date(tx.createdAt).getTime();
-    const matchedQueue = tx.patient?.queues?.reduce((closest: any, q: any) => {
-      const qTime = new Date(q.createdAt).getTime();
-      if (!closest || Math.abs(qTime - txTime) < Math.abs(new Date(closest.createdAt).getTime() - txTime)) {
-        return q;
-      }
-      return closest;
-    }, null);
-
-    const doctorName = tx.medicalRecords?.[0]?.doctor?.name || matchedQueue?.doctor?.name;
-    const therapistName = tx.medicalRecords?.[0]?.therapist?.name || matchedQueue?.therapist?.name;
-    const handlers = [];
-    if (doctorName) handlers.push(doctorName);
-    if (therapistName) handlers.push(therapistName);
-    const handledBy = handlers.length > 0 ? handlers.join(' & ') : '-';
+    const { handledBy } = resolveTransactionHandlers(tx);
 
     if (handlerNameFilter !== 'All' && handledBy !== handlerNameFilter) return false;
 
@@ -100,17 +88,7 @@ export default function OwnerPayrollPage() {
     const handlers = new Set<string>();
     transactions.forEach(tx => {
       if (tx.status !== 'PAID') return;
-      const txTime = new Date(tx.createdAt).getTime();
-      const matchedQueue = tx.patient?.queues?.reduce((closest: any, q: any) => {
-        const qTime = new Date(q.createdAt).getTime();
-        if (!closest || Math.abs(qTime - txTime) < Math.abs(new Date(closest.createdAt).getTime() - txTime)) {
-          return q;
-        }
-        return closest;
-      }, null);
-
-      const doctorName = tx.medicalRecords?.[0]?.doctor?.name || matchedQueue?.doctor?.name;
-      const therapistName = tx.medicalRecords?.[0]?.therapist?.name || matchedQueue?.therapist?.name;
+      const { doctorName, therapistName } = resolveTransactionHandlers(tx);
       const arr = [];
       if (doctorName) arr.push(doctorName);
       if (therapistName) arr.push(therapistName);
@@ -136,28 +114,26 @@ export default function OwnerPayrollPage() {
   }
 
   return (
-    <div className="p-margin max-w-container-max mx-auto w-full space-y-stack-lg pb-10">
-      {/* Header */}
-      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 border-b border-outline-variant/30 pb-4">
-        <div>
-          <h2 className="font-headline-lg text-headline-lg text-primary flex items-center gap-2">
-            <span className="material-symbols-outlined text-primary text-[32px]">payments</span>
-            Penggajian Karyawan
-          </h2>
-          <p className="font-body-md text-on-surface-variant mt-1">Laporan komisi dan fee dokter serta terapis berdasarkan transaksi pelayanan klinik.</p>
-        </div>
-        <Link
-          href={`/owner/payroll/report?year=${filterYear}&month=${filterMonth}&day=${filterDay}&employee=${employeeFilter}&handlerName=${encodeURIComponent(handlerNameFilter)}&search=${search}`}
-          target="_blank"
-          className="px-5 py-2.5 bg-primary text-white rounded-xl font-label-md flex items-center gap-2 hover:opacity-90 transition-all shadow-md active:scale-95"
-        >
-          <span className="material-symbols-outlined text-[18px]">download</span>
-          Ekspor Laporan
-        </Link>
-      </div>
+    <div className="flex flex-col min-h-screen w-full">
+      <PageHeader
+        icon="payments"
+        title="Penggajian Karyawan"
+        subtitle="Laporan komisi dan fee dokter serta terapis dari transaksi pelayanan."
+        actions={
+          <Link
+            href={`/owner/payroll/report?year=${filterYear}&month=${filterMonth}&day=${filterDay}&employee=${employeeFilter}&handlerName=${encodeURIComponent(handlerNameFilter)}&search=${search}`}
+            target="_blank"
+            className="px-3.5 py-2 bg-primary text-white rounded-xl font-label-md text-[12.5px] flex items-center gap-1.5 hover:opacity-95 transition-all shadow-sm active:scale-95"
+          >
+            <span className="material-symbols-outlined text-[17px]">download</span>
+            Ekspor Laporan
+          </Link>
+        }
+      />
 
+      <div className="p-5 md:p-6 space-y-5 w-full flex-1 flex flex-col">
       {/* Summary Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-gutter">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-5 items-stretch">
         <div className="glass-card ambient-shadow p-6 rounded-2xl relative overflow-hidden">
           <div className="absolute top-0 right-0 w-20 h-20 bg-blue-100/30 rounded-bl-full -mr-6 -mt-6"></div>
           <p className="font-label-md text-label-md text-outline uppercase mb-1">Total Fee Dokter</p>
@@ -196,7 +172,7 @@ export default function OwnerPayrollPage() {
             </div>
             {isYearOpen && (
               <div className="absolute top-full left-0 mt-2 w-full min-w-[100px] bg-white rounded-xl shadow-lg border border-outline-variant/20 py-2 z-20 overflow-y-auto max-h-64 animate-in fade-in slide-in-from-top-2 duration-200">
-                {['All', '2024', '2025', '2026'].map(y => (
+                {['All', ...Array.from({ length: Math.max(2026, new Date().getFullYear() + 1) - 2024 + 1 }, (_, i) => String(2024 + i))].map(y => (
                   <button
                     key={y}
                     className={`w-full text-left px-4 py-2 font-body-sm transition-colors hover:bg-primary-container/20 ${filterYear === y ? 'text-primary font-bold bg-primary-container/10' : 'text-on-surface'}`}
@@ -316,22 +292,7 @@ export default function OwnerPayrollPage() {
               const time = new Date(tx.createdAt).toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
               const servicesList = tx.items?.filter((i: any) => i.itemType === 'SERVICE') || [];
               
-              const txTime = new Date(tx.createdAt).getTime();
-              const matchedQueue = tx.patient?.queues?.reduce((closest: any, q: any) => {
-                const qTime = new Date(q.createdAt).getTime();
-                if (!closest || Math.abs(qTime - txTime) < Math.abs(new Date(closest.createdAt).getTime() - txTime)) {
-                  return q;
-                }
-                return closest;
-              }, null);
-
-              const doctorName = tx.medicalRecords?.[0]?.doctor?.name || matchedQueue?.doctor?.name;
-              const therapistName = tx.medicalRecords?.[0]?.therapist?.name || matchedQueue?.therapist?.name;
-              
-              const handlers = [];
-              if (doctorName) handlers.push(doctorName);
-              if (therapistName) handlers.push(therapistName);
-              const handledBy = handlers.length > 0 ? handlers.join(' & ') : '-';
+              const { handledBy } = resolveTransactionHandlers(tx);
 
               const totalDoctorFeeTx = tx.items.reduce((sum: number, i: any) => sum + Number(i.doctorFee || 0), 0);
               const totalTherapistFeeTx = tx.items.reduce((sum: number, i: any) => sum + Number(i.therapistFee || 0), 0);
@@ -345,7 +306,7 @@ export default function OwnerPayrollPage() {
                 <td className="px-6 py-4 font-body-md font-bold text-on-surface">{tx.patient?.name || 'Umum'}</td>
                 <td className="px-6 py-4">
                   <div className="font-body-md font-semibold text-on-surface">
-                    {servicesList.map((s: any) => s.service?.name || s.itemName).join(', ')}
+                    {formatServiceItemsSummary(servicesList, '-')}
                   </div>
                 </td>
                 <td className="px-6 py-4">
@@ -402,6 +363,7 @@ export default function OwnerPayrollPage() {
             </div>
           </div>
         )}
+      </div>
       </div>
     </div>
   );

@@ -5,6 +5,8 @@ import Link from 'next/link';
 import { use, useEffect, useState } from 'react';
 import { getTransactionById } from '@/actions/transaction';
 import { formatCurrency } from '@/lib/utils';
+import { formatDiscountParts } from '@/lib/discount';
+import { resolveTransactionHandlers } from '@/lib/transaction-utils';
 import { toast } from 'sonner';
 
 export default function InvoicePage({ params }: { params: Promise<{ id: string }> }) {
@@ -57,21 +59,17 @@ export default function InvoicePage({ params }: { params: Promise<{ id: string }
     window.print();
   };
 
-  const txTimestamp = new Date(transaction.createdAt).getTime();
-  const matchedQueue = transaction.patient?.queues?.reduce((closest: any, q: any) => {
-    const qTime = new Date(q.createdAt).getTime();
-    if (!closest || Math.abs(qTime - txTimestamp) < Math.abs(new Date(closest.createdAt).getTime() - txTimestamp)) {
-      return q;
-    }
-    return closest;
-  }, null);
+  const billingGroup =
+    transaction.billingGroup && transaction.billingGroup.transactions?.length > 1
+      ? transaction.billingGroup
+      : null;
 
-  const doctorName = transaction.medicalRecords?.[0]?.doctor?.name || matchedQueue?.doctor?.name;
-  const therapistName = matchedQueue?.therapist?.name;
+  const { doctorName, therapistName } = resolveTransactionHandlers(transaction);
   const handlers = [];
-  if (doctorName) handlers.push(`${doctorName.replace('Dr. ', '')}`);
+  if (doctorName) handlers.push(`${doctorName.replace(/^Dr\.\s*/i, '')}`);
   if (therapistName) handlers.push(therapistName);
   const handledBy = handlers.length > 0 ? handlers.join(' & ') : '-';
+  const discountParts = formatDiscountParts(billingGroup || transaction);
 
   const renderReceipt = () => (
     <div className="w-full max-w-[600px] mx-auto p-4 print:p-0 print:max-w-none print:w-full space-y-1.5 font-mono text-[12px] print:text-[10px]">
@@ -89,17 +87,25 @@ export default function InvoicePage({ params }: { params: Promise<{ id: string }
       {/* Invoice Info */}
       <div className="flex justify-between text-[11px] pb-1.5 border-b-2 border-dashed border-outline-variant/50">
         <div>
-          <p className="text-on-surface-variant">No. Faktur</p>
-          <p className="font-bold">{transaction.invoiceId}</p>
+          <p className="text-on-surface-variant">{billingGroup ? 'No. Faktur Gabungan' : 'No. Faktur'}</p>
+          <p className="font-bold">{billingGroup ? billingGroup.groupCode : transaction.invoiceId}</p>
           <p className="text-on-surface-variant mt-1.5">Waktu Transaksi</p>
           <p className="font-bold">{txDate} • {txTime}</p>
         </div>
         <div className="text-right">
-          <p className="text-on-surface-variant">Nama Pasien</p>
-          <p className="font-bold">{transaction.patient?.name || 'Retail / Non-Pasien'}</p>
+          <p className="text-on-surface-variant">{billingGroup ? 'Pasien (1 Bill Gabungan)' : 'Nama Pasien'}</p>
+          <p className="font-bold">
+            {billingGroup
+              ? billingGroup.transactions
+                  .map((gt: any) => gt.patient?.name || 'Umum')
+                  .join(' & ')
+              : transaction.patient?.name || 'Retail / Non-Pasien'}
+          </p>
           <p className="text-on-surface-variant mt-1.5">Metode Pembayaran</p>
-          <p className="font-bold uppercase">{transaction.paymentMethod || '-'}</p>
-          {handledBy !== '-' && (
+          <p className="font-bold uppercase">
+            {(billingGroup ? billingGroup.paymentMethod : transaction.paymentMethod) || '-'}
+          </p>
+          {!billingGroup && handledBy !== '-' && (
             <>
               <p className="text-on-surface-variant mt-1.5">Ditangani Oleh</p>
               <p className="font-bold">{handledBy}</p>
@@ -110,37 +116,83 @@ export default function InvoicePage({ params }: { params: Promise<{ id: string }
 
       {/* Rincian Transaksi */}
       <div>
-        <h3 className="font-bold text-[12px] uppercase tracking-wider mb-1.5">Rincian Layanan & Produk</h3>
-        <div className="space-y-1.5 text-[11px]">
-          {transaction.items.map((item: any) => (
-            <div key={item.id} className="flex justify-between items-start pl-3 border-l-2 border-outline-variant/30">
-              <div>
-                <p className="font-bold">{item.itemName}</p>
-                <p className="text-[9px] text-on-surface-variant mt-0.5">
-                  {item.itemType === 'SERVICE' ? 'Layanan' : 'Produk'} • {item.quantity} x {formatCurrency(Number(item.unitPrice))}
-                </p>
+        <h3 className="font-bold text-[12px] uppercase tracking-wider mb-1.5">
+          {billingGroup ? 'Rincian Gabungan per Pasien' : 'Rincian Layanan & Produk'}
+        </h3>
+        {billingGroup ? (
+          <div className="space-y-2.5 text-[11px]">
+            {billingGroup.transactions.map((gt: any) => {
+              const gh = resolveTransactionHandlers(gt);
+              const gHandlerStr = [gh.doctorName?.replace(/^Dr\.\s*/i, ''), gh.therapistName]
+                .filter(Boolean)
+                .join(' & ');
+              return (
+                <div key={gt.id} className="space-y-1">
+                  <div className="flex justify-between items-center bg-surface-container-low/60 px-2 py-0.5 rounded font-bold text-[10.5px]">
+                    <span>
+                      {gt.patient?.name || 'Umum'}
+                      {gt.patient?.noRM ? ` (${gt.patient.noRM})` : ''}
+                    </span>
+                    <span className="font-normal text-[9.5px] text-on-surface-variant">
+                      {gt.invoiceId}{gHandlerStr ? ` • ${gHandlerStr}` : ''}
+                    </span>
+                  </div>
+                  {(gt.items || []).map((item: any) => (
+                    <div key={item.id} className="flex justify-between items-start pl-3 border-l-2 border-outline-variant/30">
+                      <div>
+                        <p className="font-bold">{item.itemName}</p>
+                        <p className="text-[9px] text-on-surface-variant mt-0.5">
+                          {item.itemType === 'SERVICE' ? 'Layanan' : 'Produk'} • {item.quantity} x {formatCurrency(Number(item.unitPrice))}
+                        </p>
+                      </div>
+                      <p className="font-semibold">{formatCurrency(Number(item.subtotal))}</p>
+                    </div>
+                  ))}
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="space-y-1.5 text-[11px]">
+            {transaction.items.map((item: any) => (
+              <div key={item.id} className="flex justify-between items-start pl-3 border-l-2 border-outline-variant/30">
+                <div>
+                  <p className="font-bold">{item.itemName}</p>
+                  <p className="text-[9px] text-on-surface-variant mt-0.5">
+                    {item.itemType === 'SERVICE' ? 'Layanan' : 'Produk'} • {item.quantity} x {formatCurrency(Number(item.unitPrice))}
+                  </p>
+                </div>
+                <p className="font-semibold">{formatCurrency(Number(item.subtotal))}</p>
               </div>
-              <p className="font-semibold">{formatCurrency(Number(item.subtotal))}</p>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Totals */}
       <div className="pt-1.5 border-t-2 border-dashed border-outline-variant/50">
         <div className="flex justify-between items-center mb-1.5">
           <span className="text-[12px] text-on-surface-variant">Subtotal</span>
-          <span className="font-semibold">{formatCurrency(Number(transaction.subtotal))}</span>
+          <span className="font-semibold">
+            {formatCurrency(Number(billingGroup ? billingGroup.subtotal : transaction.subtotal))}
+          </span>
         </div>
-        {Number(transaction.discountAmount) > 0 && (
-          <div className="flex justify-between items-center mb-1.5 text-green-600">
-            <span className="text-[12px]">Diskon</span>
-            <span className="font-semibold">-{formatCurrency(Number(transaction.discountAmount))}</span>
+        {discountParts.map((dp, idx) => (
+          <div key={idx} className="flex justify-between items-center mb-1.5 text-green-600">
+            <span className="text-[12px]">{dp.label}</span>
+            <span className="font-semibold">-{formatCurrency(dp.amount)}</span>
+          </div>
+        ))}
+        {(billingGroup?.notes || transaction.notes) && (
+          <div className="mb-1.5 text-[10px] text-on-surface-variant italic border-t border-outline-variant/20 pt-1">
+            Catatan: {billingGroup?.notes || transaction.notes}
           </div>
         )}
         <div className="flex justify-between items-center mt-1.5 pt-1.5 border-t border-outline-variant/30">
           <span className="font-bold text-[14px] uppercase tracking-widest">Total Lunas</span>
-          <span className="font-bold text-[16px]">{formatCurrency(Number(transaction.totalAmount))}</span>
+          <span className="font-bold text-[16px]">
+            {formatCurrency(Number(billingGroup ? billingGroup.totalAmount : transaction.totalAmount))}
+          </span>
         </div>
       </div>
 

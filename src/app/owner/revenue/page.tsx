@@ -5,6 +5,19 @@ import { toast } from 'sonner';
 import Link from 'next/link';
 import { getTransactions, updateTransaction, deleteTransaction } from '@/actions/transaction';
 import { formatCurrency } from '@/lib/utils';
+import { formatServiceItemsSummary, resolveTransactionHandlers } from '@/lib/transaction-utils';
+import { AppModal } from '@/components/ui/AppModal';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
+import { AppSelect } from '@/components/ui/AppSelect';
+import { CurrencyInput } from '@/components/ui/CurrencyInput';
+import {
+  MODAL_BTN_PRIMARY_CLS,
+  MODAL_BTN_SECONDARY_CLS,
+  MODAL_INPUT_CLS,
+  MODAL_LABEL_CLS,
+} from '@/components/ui/form-styles';
+import { toFriendlyErrorMessage } from '@/lib/error-message';
+import { PageHeader } from '@/components/layout/PageHeader';
 import type { PaymentMethod, TransactionStatus } from '@/generated/prisma/client';
 
 type FilterMethod = 'All' | 'QRIS' | 'TRANSFER' | 'CASH';
@@ -94,15 +107,15 @@ export default function OwnerRevenuePage() {
       const updated = await updateTransaction(editingTransaction.id, {
         status: editingTransaction.status,
         paymentMethod: editingTransaction.paymentMethod,
-        totalAmount: Number(editingTransaction.totalAmount),
-        discountAmount: Number(editingTransaction.discountAmount || 0),
+        discountNominal: Number(editingTransaction.discountNominal || 0),
+        discountPercent: Number(editingTransaction.discountPercent || 0),
         notes: editingTransaction.notes
       });
       setTransactions(prev => prev.map(t => t.id === updated.id ? { ...t, ...updated } : t));
       setEditingTransaction(null);
       toast.success('Transaksi berhasil diperbarui');
     } catch (error) {
-      toast.error('Gagal memperbarui transaksi');
+      toast.error(toFriendlyErrorMessage(error, 'Gagal memperbarui transaksi.'));
     } finally {
       setIsUpdating(false);
     }
@@ -117,7 +130,7 @@ export default function OwnerRevenuePage() {
       setDeletingTransactionId(null);
       toast.success('Transaksi berhasil dihapus');
     } catch (error) {
-      toast.error('Gagal menghapus transaksi');
+      toast.error(toFriendlyErrorMessage(error, 'Gagal menghapus transaksi.'));
     } finally {
       setIsUpdating(false);
     }
@@ -128,28 +141,26 @@ export default function OwnerRevenuePage() {
   }
 
   return (
-    <div className="p-margin max-w-container-max mx-auto w-full space-y-stack-lg pb-10">
-      {/* Header */}
-      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 border-b border-outline-variant/30 pb-4">
-        <div>
-          <h2 className="font-headline-lg text-headline-lg text-primary flex items-center gap-2">
-            <span className="material-symbols-outlined text-primary text-[32px]">account_balance_wallet</span>
-            Pendapatan & Catatan Keuangan
-          </h2>
-          <p className="font-body-md text-on-surface-variant mt-1">Catatan transaksi terperinci, analisis arus kas, dan pelacakan pembayaran.</p>
-        </div>
-        <Link
-          href={`/owner/revenue/report?year=${filterYear}&month=${filterMonth}&day=${filterDay}&method=${methodFilter}&status=${statusFilter}&search=${search}`}
-          target="_blank"
-          className="px-5 py-2.5 bg-primary text-white rounded-xl font-label-md flex items-center gap-2 hover:opacity-90 transition-all shadow-md active:scale-95"
-        >
-          <span className="material-symbols-outlined text-[18px]">download</span>
-          Ekspor Laporan
-        </Link>
-      </div>
+    <div className="flex flex-col min-h-screen w-full">
+      <PageHeader
+        icon="account_balance_wallet"
+        title="Pendapatan & Catatan Keuangan"
+        subtitle="Catatan transaksi terperinci, analisis arus kas, dan pelacakan pembayaran."
+        actions={
+          <Link
+            href={`/owner/revenue/report?year=${filterYear}&month=${filterMonth}&day=${filterDay}&method=${methodFilter}&status=${statusFilter}&search=${search}`}
+            target="_blank"
+            className="px-3.5 py-2 bg-primary text-white rounded-xl font-label-md text-[12.5px] flex items-center gap-1.5 hover:opacity-95 transition-all shadow-sm active:scale-95"
+          >
+            <span className="material-symbols-outlined text-[17px]">download</span>
+            Ekspor Laporan
+          </Link>
+        }
+      />
 
+      <div className="p-5 md:p-6 space-y-5 w-full flex-1 flex flex-col">
       {/* Summary Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-gutter">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-5 items-stretch">
         <div className="glass-card ambient-shadow p-6 rounded-2xl relative overflow-hidden">
           <div className="absolute top-0 right-0 w-20 h-20 bg-green-100/30 rounded-bl-full -mr-6 -mt-6"></div>
           <p className="font-label-md text-label-md text-outline uppercase mb-1">Total Terkumpul</p>
@@ -320,39 +331,35 @@ export default function OwnerRevenuePage() {
               const servicesList = tx.items?.filter((i: any) => i.itemType === 'SERVICE') || [];
               const productsList = tx.items?.filter((i: any) => i.itemType === 'PRODUCT') || [];
               
-              const txTime = new Date(tx.createdAt).getTime();
-              const matchedQueue = tx.patient?.queues?.reduce((closest: any, q: any) => {
-                const qTime = new Date(q.createdAt).getTime();
-                if (!closest || Math.abs(qTime - txTime) < Math.abs(new Date(closest.createdAt).getTime() - txTime)) {
-                  return q;
-                }
-                return closest;
-              }, null);
-
-              const doctorName = tx.medicalRecords?.[0]?.doctor?.name || matchedQueue?.doctor?.name;
-              const therapistName = matchedQueue?.therapist?.name;
-              
-              const handlers = [];
-              if (doctorName) handlers.push(doctorName);
-              if (therapistName) handlers.push(therapistName);
-              const handledBy = servicesList.length === 0 ? 'Resepsionis' : (handlers.length > 0 ? handlers.join(' & ') : '-');
+              const { handledBy } = resolveTransactionHandlers(tx);
 
               return (
               <tr key={tx.id} className="hover:bg-primary-container/5 transition-colors">
                 <td className="px-6 py-4 font-body-sm text-on-surface-variant">{time}</td>
                 <td className="px-6 py-4">
                   <span className="font-mono text-[12px] text-on-surface-variant bg-surface-container px-2 py-0.5 rounded">{tx.invoiceId}</span>
+                  {tx.billingGroup?.groupCode && (
+                    <div className="mt-1">
+                      <span className="inline-flex items-center gap-0.5 text-[9.5px] font-bold px-1.5 py-0.5 rounded bg-primary-container/60 text-on-primary-container">
+                        <span className="material-symbols-outlined text-[11px]">group</span>
+                        {tx.billingGroup.groupCode}
+                      </span>
+                    </div>
+                  )}
                 </td>
-                <td className="px-6 py-4 font-body-md font-bold text-on-surface">{tx.patient?.name || 'Umum'}</td>
+                <td className="px-6 py-4">
+                  <div className="font-body-md font-bold text-on-surface">{tx.patient?.name || 'Umum'}</div>
+                  {tx.notes && <div className="text-[11px] text-secondary line-clamp-1">{tx.notes}</div>}
+                </td>
                 <td className="px-6 py-4">
                   <div className="font-body-md font-semibold text-on-surface">
-                    {servicesList.length > 0 ? servicesList.map((s: any) => s.service?.name || s.itemName).join(', ') : 'Produk Saja'}
+                    {formatServiceItemsSummary(servicesList)}
                   </div>
                   {productsList.length > 0 && (
                     <div className="mt-1 space-y-0.5">
                       {productsList.map((p: any, i: number) => (
                         <div key={i} className="text-[11px] text-on-surface-variant flex items-center gap-1 before:content-['•'] before:text-outline-variant">
-                          {p.product?.name || p.itemName} <span className="text-outline">x{p.quantity}</span>
+                          {p.product?.name || p.itemName} <span className="text-outline">×{p.quantity}</span>
                         </div>
                       ))}
                     </div>
@@ -373,8 +380,16 @@ export default function OwnerRevenuePage() {
                 </td>
                 <td className="px-6 py-4 text-right font-headline-sm text-primary font-bold">{formatCurrency(Number(tx.totalAmount || 0))}</td>
                 <td className="px-6 py-4 text-right">
-                  <span className={`px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider border ${tx.status === 'PAID' ? 'bg-green-100 text-green-700 border-green-200' : 'bg-orange-100 text-orange-700 border-orange-200'}`}>
-                    {tx.status === 'PAID' ? 'LUNAS' : 'TERTUNDA'}
+                  <span className={`px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider border ${
+                    tx.status === 'PAID'
+                      ? 'bg-green-100 text-green-700 border-green-200'
+                      : tx.status === 'CANCELLED'
+                      ? 'bg-red-100 text-red-700 border-red-200'
+                      : tx.status === 'REFUNDED'
+                      ? 'bg-amber-100 text-amber-800 border-amber-200'
+                      : 'bg-orange-100 text-orange-700 border-orange-200'
+                  }`}>
+                    {tx.status === 'PAID' ? 'LUNAS' : tx.status === 'CANCELLED' ? 'BATAL' : tx.status === 'REFUNDED' ? 'REFUND' : 'TERTUNDA'}
                   </span>
                 </td>
                 <td className="px-6 py-4 text-center">
@@ -389,7 +404,7 @@ export default function OwnerRevenuePage() {
                 <td className="px-6 py-4 text-center">
                   <div className="flex items-center justify-center gap-2">
                     <button 
-                      onClick={() => setEditingTransaction(tx)}
+                      onClick={() => setEditingTransaction({ ...tx, _originalStatus: tx.status })}
                       className="p-1.5 rounded-lg text-primary hover:bg-primary-container/30 transition-colors"
                       title="Edit Transaksi"
                     >
@@ -408,7 +423,7 @@ export default function OwnerRevenuePage() {
               );
             })}
             {filtered.length === 0 && (
-              <tr><td colSpan={9} className="px-6 py-12 text-center text-on-surface-variant">Tidak ada transaksi yang sesuai dengan filter saat ini.</td></tr>
+              <tr><td colSpan={10} className="px-6 py-12 text-center text-on-surface-variant">Tidak ada transaksi yang sesuai dengan filter saat ini.</td></tr>
             )}
           </tbody>
         </table>
@@ -457,98 +472,170 @@ export default function OwnerRevenuePage() {
 
       {/* Edit Modal */}
       {editingTransaction && (
-        <div className="fixed inset-0 bg-black/40 backdrop-blur-sm z-[100] flex items-center justify-center p-4" onClick={() => setEditingTransaction(null)}>
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden flex flex-col" onClick={e => e.stopPropagation()}>
-            <div className="p-6 border-b border-outline-variant/30 flex justify-between items-center bg-surface-container-lowest">
-              <h3 className="font-headline-md text-headline-md text-primary">Edit Transaksi {editingTransaction.invoiceId}</h3>
-              <button className="text-on-surface-variant hover:text-error transition-colors" onClick={() => setEditingTransaction(null)}>
-                <span className="material-symbols-outlined">close</span>
+        <AppModal
+          title={`Edit Transaksi ${editingTransaction.invoiceId}`}
+          subtitle="Ubah status, metode bayar, diskon, atau catatan transaksi."
+          icon="receipt_long"
+          maxWidth="2xl"
+          disableClose={isUpdating}
+          onClose={() => setEditingTransaction(null)}
+          footer={
+            <>
+              <button
+                type="button"
+                disabled={isUpdating}
+                onClick={() => setEditingTransaction(null)}
+                className={MODAL_BTN_SECONDARY_CLS}
+              >
+                Batal
               </button>
+              <button
+                type="submit"
+                form="edit-tx-form"
+                disabled={isUpdating}
+                className={MODAL_BTN_PRIMARY_CLS}
+              >
+                {isUpdating ? 'Menyimpan...' : 'Simpan Perubahan'}
+              </button>
+            </>
+          }
+        >
+          <form id="edit-tx-form" onSubmit={handleUpdate} className="space-y-4">
+            {(() => {
+              const origStatus = editingTransaction._originalStatus || editingTransaction.status;
+              const isFinal = origStatus === 'CANCELLED' || origStatus === 'REFUNDED';
+              const isPending = origStatus === 'PENDING';
+              const allowedStatuses: { value: TransactionStatus; label: string }[] =
+                origStatus === 'PENDING'
+                  ? [
+                      { value: 'PENDING', label: 'TERTUNDA' },
+                      { value: 'CANCELLED', label: 'DIBATALKAN' },
+                    ]
+                  : origStatus === 'PAID'
+                  ? [
+                      { value: 'PAID', label: 'LUNAS' },
+                      { value: 'CANCELLED', label: 'DIBATALKAN (Kembalikan Stok)' },
+                      { value: 'REFUNDED', label: 'REFUND (Kembalikan Stok)' },
+                    ]
+                  : [
+                      {
+                        value: origStatus,
+                        label: origStatus === 'CANCELLED' ? 'DIBATALKAN (Final)' : 'REFUND (Final)',
+                      },
+                    ];
+
+              return (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className={MODAL_LABEL_CLS}>Status Pembayaran</label>
+                      <AppSelect
+                        disabled={isFinal}
+                        value={editingTransaction.status}
+                        onChange={(val) =>
+                          setEditingTransaction({ ...editingTransaction, status: val })
+                        }
+                        options={allowedStatuses}
+                      />
+                    </div>
+                    <div>
+                      <label className={MODAL_LABEL_CLS}>Metode Pembayaran</label>
+                      <AppSelect
+                        disabled={isPending || isFinal}
+                        value={editingTransaction.paymentMethod || 'CASH'}
+                        onChange={(val) =>
+                          setEditingTransaction({ ...editingTransaction, paymentMethod: val })
+                        }
+                        options={[
+                          { value: 'CASH', label: 'CASH' },
+                          { value: 'QRIS', label: 'QRIS' },
+                          { value: 'TRANSFER', label: 'TRANSFER' },
+                        ]}
+                      />
+                    </div>
+                  </div>
+                  {isPending && (
+                    <div className="text-[11.5px] text-amber-800 bg-amber-50 p-3 rounded-xl border border-amber-200">
+                      Untuk melunasi tagihan tertunda, proses melalui menu <strong>Kasir → Billing</strong> agar stok, fee staf, dan rekam medis tercatat otomatis.
+                    </div>
+                  )}
+                  {isFinal && (
+                    <div className="text-[11.5px] text-on-surface-variant bg-surface-container-low p-3 rounded-xl border border-outline-variant/40">
+                      Status transaksi bersifat final dan tidak dapat diaktifkan kembali. Anda tetap dapat memperbarui catatan transaksi.
+                    </div>
+                  )}
+                  {origStatus === 'PAID' &&
+                    (editingTransaction.status === 'CANCELLED' ||
+                      editingTransaction.status === 'REFUNDED') && (
+                      <div className="text-[11.5px] text-red-700 bg-red-50 p-3 rounded-xl border border-red-200">
+                        Stok produk dan bahan terkait pada faktur ini akan <strong>dikembalikan otomatis</strong> ke inventori saat disimpan.
+                      </div>
+                    )}
+                </>
+              );
+            })()}
+            {(editingTransaction._originalStatus || editingTransaction.status) === 'PAID' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className={MODAL_LABEL_CLS}>Potongan Nominal (kelipatan 5.000)</label>
+                  <CurrencyInput
+                    value={editingTransaction.discountNominal || ''}
+                    onChange={(raw) =>
+                      setEditingTransaction({ ...editingTransaction, discountNominal: raw })
+                    }
+                    placeholder="0"
+                  />
+                </div>
+                <div>
+                  <label className={MODAL_LABEL_CLS}>Voucher Diskon (%)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    className={MODAL_INPUT_CLS}
+                    value={editingTransaction.discountPercent || 0}
+                    onChange={(e) =>
+                      setEditingTransaction({
+                        ...editingTransaction,
+                        discountPercent: Math.min(100, Math.max(0, Number(e.target.value || 0))),
+                      })
+                    }
+                  />
+                </div>
+              </div>
+            )}
+            <div className="text-[11.5px] text-on-surface-variant bg-surface-container-lowest p-3 rounded-xl border border-outline-variant/30">
+              Subtotal: <strong>{formatCurrency(Number(editingTransaction.subtotal || 0))}</strong> •
+              Total akhir dihitung ulang otomatis dan aman di server.
             </div>
-            <form onSubmit={handleUpdate} className="p-6 space-y-4">
-              <div>
-                <label className="font-label-md text-label-md text-on-surface-variant block mb-1">Status Pembayaran</label>
-                <select 
-                  className="w-full py-2 px-3 bg-surface-container-low border border-outline-variant/60 rounded-xl focus:ring-2 focus:ring-primary/20 outline-none"
-                  value={editingTransaction.status}
-                  onChange={e => setEditingTransaction({...editingTransaction, status: e.target.value})}
-                >
-                  <option value="PAID">LUNAS</option>
-                  <option value="PENDING">TERTUNDA</option>
-                </select>
-              </div>
-              <div>
-                <label className="font-label-md text-label-md text-on-surface-variant block mb-1">Metode Pembayaran</label>
-                <select 
-                  className="w-full py-2 px-3 bg-surface-container-low border border-outline-variant/60 rounded-xl focus:ring-2 focus:ring-primary/20 outline-none"
-                  value={editingTransaction.paymentMethod || 'CASH'}
-                  onChange={e => setEditingTransaction({...editingTransaction, paymentMethod: e.target.value})}
-                >
-                  <option value="CASH">CASH</option>
-                  <option value="QRIS">QRIS</option>
-                  <option value="TRANSFER">TRANSFER</option>
-                </select>
-              </div>
-              <div>
-                <label className="font-label-md text-label-md text-on-surface-variant block mb-1">Total Pembayaran (IDR)</label>
-                <input 
-                  type="number"
-                  className="w-full py-2 px-3 bg-surface-container-low border border-outline-variant/60 rounded-xl focus:ring-2 focus:ring-primary/20 outline-none"
-                  value={editingTransaction.totalAmount}
-                  onChange={e => setEditingTransaction({...editingTransaction, totalAmount: e.target.value})}
-                />
-              </div>
-              <div>
-                <label className="font-label-md text-label-md text-on-surface-variant block mb-1">Diskon (Opsional)</label>
-                <input 
-                  type="number"
-                  className="w-full py-2 px-3 bg-surface-container-low border border-outline-variant/60 rounded-xl focus:ring-2 focus:ring-primary/20 outline-none"
-                  value={editingTransaction.discountAmount || 0}
-                  onChange={e => setEditingTransaction({...editingTransaction, discountAmount: e.target.value})}
-                />
-              </div>
-              <div>
-                <label className="font-label-md text-label-md text-on-surface-variant block mb-1">Catatan</label>
-                <textarea 
-                  className="w-full py-2 px-3 bg-surface-container-low border border-outline-variant/60 rounded-xl focus:ring-2 focus:ring-primary/20 outline-none resize-none"
-                  rows={3}
-                  value={editingTransaction.notes || ''}
-                  onChange={e => setEditingTransaction({...editingTransaction, notes: e.target.value})}
-                />
-              </div>
-              <div className="pt-4 flex justify-end gap-3 border-t border-outline-variant/30">
-                <button type="button" onClick={() => setEditingTransaction(null)} className="px-5 py-2.5 font-label-md text-label-md rounded-xl text-on-surface hover:bg-surface-container transition-colors">
-                  Batal
-                </button>
-                <button type="submit" disabled={isUpdating} className="px-5 py-2.5 font-label-md text-label-md rounded-xl bg-primary text-white hover:bg-primary/90 transition-colors shadow-sm disabled:opacity-70">
-                  {isUpdating ? 'Menyimpan...' : 'Simpan Perubahan'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+            <div>
+              <label className={MODAL_LABEL_CLS}>Catatan</label>
+              <textarea
+                className={`${MODAL_INPUT_CLS} resize-none`}
+                rows={3}
+                value={editingTransaction.notes || ''}
+                onChange={(e) =>
+                  setEditingTransaction({ ...editingTransaction, notes: e.target.value })
+                }
+                placeholder="Contoh: Koreksi metode bayar / catatan tambahan (opsional)"
+              />
+            </div>
+          </form>
+        </AppModal>
       )}
 
       {/* Delete Confirmation Modal */}
       {deletingTransactionId && (
-        <div className="fixed inset-0 bg-black/40 backdrop-blur-sm z-[100] flex items-center justify-center p-4" onClick={() => setDeletingTransactionId(null)}>
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-sm overflow-hidden p-6 text-center" onClick={e => e.stopPropagation()}>
-            <div className="w-16 h-16 bg-error/10 text-error rounded-full flex items-center justify-center mx-auto mb-4">
-              <span className="material-symbols-outlined text-[32px]">warning</span>
-            </div>
-            <h3 className="font-headline-md text-headline-md text-on-surface mb-2">Hapus Transaksi?</h3>
-            <p className="text-body-md text-on-surface-variant mb-6">Tindakan ini tidak dapat dibatalkan. Data riwayat transaksi, stok terkait, dan rekam medis juga akan terdampak.</p>
-            <div className="flex justify-center gap-3">
-              <button onClick={() => setDeletingTransactionId(null)} className="flex-1 px-4 py-2 font-label-md rounded-xl border border-outline-variant hover:bg-surface-container-low transition-colors">
-                Batal
-              </button>
-              <button onClick={handleDelete} disabled={isUpdating} className="flex-1 px-4 py-2 font-label-md rounded-xl bg-error text-white hover:bg-error/90 transition-colors shadow-sm disabled:opacity-70">
-                {isUpdating ? 'Menghapus...' : 'Ya, Hapus'}
-              </button>
-            </div>
-          </div>
-        </div>
+        <ConfirmDialog
+          title="Hapus Transaksi?"
+          description="Tindakan ini tidak dapat dibatalkan. Data riwayat transaksi, stok terkait, dan rekam medis juga akan terdampak."
+          confirmLabel="Ya, Hapus"
+          isLoading={isUpdating}
+          onConfirm={handleDelete}
+          onCancel={() => setDeletingTransactionId(null)}
+        />
       )}
+      </div>
     </div>
   );
 }

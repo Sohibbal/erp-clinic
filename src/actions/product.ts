@@ -2,30 +2,20 @@
 
 import prisma from '@/lib/prisma'
 import type { StockStatus, StockMovementType } from '@/generated/prisma/client'
+import { requireActiveSession } from '@/lib/session'
+import { calculateStockStatus } from '@/lib/stock'
 
 // ============================================================
 // PRODUCT / INVENTORY — Server Actions
 // ============================================================
-
-function calculateStockStatus(stock: number, expiryDate: Date | null): StockStatus {
-  if (stock === 0) return 'OUT_OF_STOCK';
-  
-  if (expiryDate) {
-    const now = new Date();
-    const diffTime = expiryDate.getTime() - now.getTime();
-    const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-    if (diffDays <= 90) return 'EXPIRING';
-  }
-  
-  if (stock <= 5) return 'LOW_STOCK';
-  return 'IN_STOCK';
-}
 
 export async function getProducts(filters?: {
   search?: string
   status?: StockStatus | 'ALL'
   category?: string
 }) {
+  await requireActiveSession(['OWNER', 'KASIR', 'APOTEKER'])
+
   const where: Record<string, unknown> = {}
 
   if (filters?.search) {
@@ -43,27 +33,23 @@ export async function getProducts(filters?: {
     orderBy: { createdAt: 'desc' },
   })
 
-  // Auto-update EXPIRING status on fetch if it changed
-  for (const product of products) {
-    const correctStatus = calculateStockStatus(product.stock, product.expiryDate);
-    if (product.stockStatus !== correctStatus) {
-      await prisma.product.update({
-        where: { id: product.id },
-        data: { stockStatus: correctStatus }
-      });
-      product.stockStatus = correctStatus;
-    }
-  }
+  // Compute accurate live status in memory without spamming DB writes on every poll
+  const syncedProducts = products.map((product) => ({
+    ...product,
+    stockStatus: calculateStockStatus(product.stock, product.expiryDate),
+  }))
 
-  // Refilter in memory if status filter was applied since we just updated statuses
-  const finalProducts = filters?.status && filters.status !== 'ALL' 
-    ? products.filter(p => p.stockStatus === filters.status)
-    : products;
+  const finalProducts =
+    filters?.status && filters.status !== 'ALL'
+      ? syncedProducts.filter((p) => p.stockStatus === filters.status)
+      : syncedProducts
 
   return JSON.parse(JSON.stringify(finalProducts))
 }
 
 export async function getProductById(id: string) {
+  await requireActiveSession(['OWNER', 'KASIR', 'APOTEKER'])
+
   const product = await prisma.product.findUnique({
     where: { id },
     include: {
@@ -89,44 +75,54 @@ export async function createProduct(data: {
   batchNo?: string
   expiryDate?: string
 }) {
-  const expiryDateObj = data.expiryDate ? new Date(data.expiryDate) : null;
-  const stockStatus = calculateStockStatus(data.stock, expiryDateObj);
+  const actor = await requireActiveSession(['OWNER', 'APOTEKER'])
 
-  const product = await prisma.product.create({
-    data: {
-      name: data.name,
-      category: data.category,
-      stock: data.stock,
-      price: data.price,
-      stockStatus,
-      icon: 'medication',
-      batchNo: data.batchNo || `NEW-${Date.now()}`,
-      lastRestock: new Date(),
-      expiryDate: expiryDateObj,
-    },
-  })
+  const stock = Math.max(0, Math.round(Number(data.stock || 0)))
+  const price = Math.max(0, Math.round(Number(data.price || 0)))
+  const expiryDateObj = data.expiryDate ? new Date(data.expiryDate) : null
+  const stockStatus = calculateStockStatus(stock, expiryDateObj)
 
-  await prisma.auditLog.create({
-    data: {
-      action: 'CREATE',
-      entityType: 'Product',
-      entityId: product.id,
-      newValue: JSON.stringify(product),
-    },
-  })
-
-  if (data.stock > 0) {
-    await prisma.stockMovement.create({
+  const product = await prisma.$transaction(async (tx) => {
+    const created = await tx.product.create({
       data: {
-        productId: product.id,
-        movementType: 'RESTOCK',
-        quantity: data.stock,
-        stockBefore: 0,
-        stockAfter: data.stock,
-        referenceNote: 'Initial stock on creation',
+        name: data.name.trim(),
+        category: data.category.trim(),
+        stock,
+        price,
+        stockStatus,
+        icon: 'medication',
+        batchNo: data.batchNo?.trim() || `NEW-${Date.now()}`,
+        lastRestock: new Date(),
+        expiryDate: expiryDateObj,
       },
     })
-  }
+
+    await tx.auditLog.create({
+      data: {
+        userId: actor.userId,
+        action: 'CREATE',
+        entityType: 'Product',
+        entityId: created.id,
+        newValue: JSON.stringify(created),
+      },
+    })
+
+    if (stock > 0) {
+      await tx.stockMovement.create({
+        data: {
+          productId: created.id,
+          performedById: actor.employeeId,
+          movementType: 'RESTOCK',
+          quantity: stock,
+          stockBefore: 0,
+          stockAfter: stock,
+          referenceNote: 'Stok awal saat penambahan produk',
+        },
+      })
+    }
+
+    return created
+  })
 
   return JSON.parse(JSON.stringify(product))
 }
@@ -135,46 +131,68 @@ export async function updateProduct(
   id: string,
   data: { name?: string; category?: string; stock?: number; price?: number; expiryDate?: string }
 ) {
-  const oldProduct = await prisma.product.findUnique({ where: { id } })
-  if (!oldProduct) throw new Error('Product not found')
+  const actor = await requireActiveSession(['OWNER', 'APOTEKER'])
 
-  const currentStock = data.stock !== undefined ? data.stock : oldProduct.stock;
-  const currentExpiry = data.expiryDate !== undefined ? (data.expiryDate ? new Date(data.expiryDate) : null) : oldProduct.expiryDate;
-  
-  const stockStatus = calculateStockStatus(currentStock, currentExpiry);
+  const product = await prisma.$transaction(async (tx) => {
+    const oldProduct = await tx.product.findUnique({ where: { id } })
+    if (!oldProduct) throw new Error('Produk tidak ditemukan.')
 
-  const product = await prisma.product.update({
-    where: { id },
-    data: {
-      ...data,
-      expiryDate: data.expiryDate !== undefined ? (data.expiryDate ? new Date(data.expiryDate) : null) : undefined,
-      stockStatus,
-    },
-  })
+    const currentStock =
+      data.stock !== undefined ? Math.max(0, Math.round(Number(data.stock))) : oldProduct.stock
+    const currentExpiry =
+      data.expiryDate !== undefined
+        ? data.expiryDate
+          ? new Date(data.expiryDate)
+          : null
+        : oldProduct.expiryDate
 
-  await prisma.auditLog.create({
-    data: {
-      action: 'UPDATE',
-      entityType: 'Product',
-      entityId: id,
-      oldValue: JSON.stringify(oldProduct),
-      newValue: JSON.stringify(product),
-    },
-  })
+    const stockStatus = calculateStockStatus(currentStock, currentExpiry)
 
-  if (oldProduct && data.stock !== undefined && data.stock !== oldProduct.stock) {
-    const diff = data.stock - oldProduct.stock;
-    await prisma.stockMovement.create({
+    const updated = await tx.product.update({
+      where: { id },
       data: {
-        productId: product.id,
-        movementType: 'ADJUSTMENT',
-        quantity: Math.abs(diff),
-        stockBefore: oldProduct.stock,
-        stockAfter: data.stock,
-        referenceNote: 'Manual stock adjustment',
+        ...(data.name !== undefined ? { name: data.name.trim() } : {}),
+        ...(data.category !== undefined ? { category: data.category.trim() } : {}),
+        ...(data.stock !== undefined ? { stock: currentStock } : {}),
+        ...(data.price !== undefined ? { price: Math.max(0, Math.round(Number(data.price))) } : {}),
+        expiryDate:
+          data.expiryDate !== undefined
+            ? data.expiryDate
+              ? new Date(data.expiryDate)
+              : null
+            : undefined,
+        stockStatus,
       },
     })
-  }
+
+    await tx.auditLog.create({
+      data: {
+        userId: actor.userId,
+        action: 'UPDATE',
+        entityType: 'Product',
+        entityId: id,
+        oldValue: JSON.stringify(oldProduct),
+        newValue: JSON.stringify(updated),
+      },
+    })
+
+    if (data.stock !== undefined && currentStock !== oldProduct.stock) {
+      const diff = currentStock - oldProduct.stock
+      await tx.stockMovement.create({
+        data: {
+          productId: updated.id,
+          performedById: actor.employeeId,
+          movementType: 'ADJUSTMENT',
+          quantity: Math.abs(diff),
+          stockBefore: oldProduct.stock,
+          stockAfter: currentStock,
+          referenceNote: `Penyesuaian stok manual (${diff > 0 ? `+${diff}` : diff})`,
+        },
+      })
+    }
+
+    return updated
+  })
 
   return JSON.parse(JSON.stringify(product))
 }
@@ -184,30 +202,40 @@ export async function restockProduct(
   quantity: number,
   performedById?: string
 ) {
-  const product = await prisma.product.findUnique({ where: { id: productId } })
-  if (!product) throw new Error('Product not found')
+  const actor = await requireActiveSession(['OWNER', 'APOTEKER'])
+  const qty = Math.round(Number(quantity))
+  if (!Number.isFinite(qty) || qty < 1) {
+    throw new Error('Jumlah restock minimal 1 unit.')
+  }
 
-  const newStock = product.stock + quantity
+  const updated = await prisma.$transaction(async (tx) => {
+    const product = await tx.product.findUnique({ where: { id: productId } })
+    if (!product) throw new Error('Produk tidak ditemukan.')
 
-  const updated = await prisma.product.update({
-    where: { id: productId },
-    data: {
-      stock: newStock,
-      stockStatus: calculateStockStatus(newStock, product.expiryDate),
-      lastRestock: new Date(),
-    },
-  })
+    const newStock = product.stock + qty
 
-  await prisma.stockMovement.create({
-    data: {
-      productId,
-      performedById: performedById || null,
-      movementType: 'RESTOCK',
-      quantity,
-      stockBefore: product.stock,
-      stockAfter: newStock,
-      referenceNote: `Manual restock +${quantity} units`,
-    },
+    const saved = await tx.product.update({
+      where: { id: productId },
+      data: {
+        stock: newStock,
+        stockStatus: calculateStockStatus(newStock, product.expiryDate),
+        lastRestock: new Date(),
+      },
+    })
+
+    await tx.stockMovement.create({
+      data: {
+        productId,
+        performedById: performedById || actor.employeeId || null,
+        movementType: 'RESTOCK',
+        quantity: qty,
+        stockBefore: product.stock,
+        stockAfter: newStock,
+        referenceNote: `Restock manual +${qty} unit`,
+      },
+    })
+
+    return saved
   })
 
   return JSON.parse(JSON.stringify(updated))
@@ -220,43 +248,56 @@ export async function recordStockMovement(data: {
   performedById?: string
   referenceNote?: string
 }) {
-  const product = await prisma.product.findUnique({ where: { id: data.productId } })
-  if (!product) throw new Error('Product not found')
+  const actor = await requireActiveSession(['OWNER', 'APOTEKER'])
+  const qty = Math.round(Number(data.quantity))
+  if (!Number.isFinite(qty) || qty < 1) {
+    throw new Error('Jumlah mutasi minimal 1 unit.')
+  }
 
-  const isDeduction = ['SALE', 'USAGE', 'EXPIRED'].includes(data.movementType)
-  const newStock = isDeduction
-    ? Math.max(0, product.stock - data.quantity)
-    : product.stock + data.quantity
+  return prisma.$transaction(async (tx) => {
+    const product = await tx.product.findUnique({ where: { id: data.productId } })
+    if (!product) throw new Error('Produk tidak ditemukan.')
 
-  await prisma.product.update({
-    where: { id: data.productId },
-    data: {
-      stock: newStock,
-      stockStatus: calculateStockStatus(newStock, product.expiryDate),
-    },
-  })
+    const isDeduction = ['SALE', 'USAGE', 'EXPIRED'].includes(data.movementType)
+    if (isDeduction && product.stock < qty) {
+      throw new Error(
+        `Stok "${product.name}" tidak mencukupi (tersisa ${product.stock}, diminta keluar ${qty}).`
+      )
+    }
+    const newStock = isDeduction ? product.stock - qty : product.stock + qty
 
-  return prisma.stockMovement.create({
-    data: {
-      productId: data.productId,
-      performedById: data.performedById || null,
-      movementType: data.movementType,
-      quantity: data.quantity,
-      stockBefore: product.stock,
-      stockAfter: newStock,
-      referenceNote: data.referenceNote || null,
-    },
+    await tx.product.update({
+      where: { id: data.productId },
+      data: {
+        stock: newStock,
+        stockStatus: calculateStockStatus(newStock, product.expiryDate),
+      },
+    })
+
+    return tx.stockMovement.create({
+      data: {
+        productId: data.productId,
+        performedById: data.performedById || actor.employeeId || null,
+        movementType: data.movementType,
+        quantity: qty,
+        stockBefore: product.stock,
+        stockAfter: newStock,
+        referenceNote: data.referenceNote || null,
+      },
+    })
   })
 }
 
 export async function getAllStockMovements() {
+  await requireActiveSession(['OWNER', 'APOTEKER'])
+
   const movements = await prisma.stockMovement.findMany({
     include: {
       product: { select: { name: true } },
-      performedBy: { select: { name: true } }
+      performedBy: { select: { name: true } },
     },
-    orderBy: { createdAt: 'desc' }
+    orderBy: { createdAt: 'desc' },
   })
-  
+
   return JSON.parse(JSON.stringify(movements))
 }

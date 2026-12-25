@@ -4,6 +4,7 @@ import { useEffect, useState, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { getTransactions } from '@/actions/transaction';
 import { formatCurrency } from '@/lib/utils';
+import { formatServiceItemsSummary, resolveTransactionHandlers } from '@/lib/transaction-utils';
 
 function ReportContent() {
   const searchParams = useSearchParams();
@@ -154,12 +155,7 @@ function ReportContent() {
               const time = new Date(tx.createdAt).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
               const servicesList = tx.items?.filter((i: any) => i.itemType === 'SERVICE') || [];
 
-              const doctorName = tx.medicalRecords?.[0]?.doctor?.name || tx.patient?.queues?.[0]?.doctor?.name;
-              const therapistName = tx.medicalRecords?.[0]?.therapist?.name || tx.patient?.queues?.[0]?.therapist?.name;
-              const handlers = [];
-              if (doctorName) handlers.push(doctorName);
-              if (therapistName) handlers.push(therapistName);
-              const handledBy = handlers.length > 0 ? handlers.join(' & ') : '-';
+              const { handledBy } = resolveTransactionHandlers(tx);
 
               const totalDoctorFeeTx = tx.items.reduce((sum: number, i: any) => sum + Number(i.doctorFee || 0), 0);
               const totalTherapistFeeTx = tx.items.reduce((sum: number, i: any) => sum + Number(i.therapistFee || 0), 0);
@@ -170,7 +166,7 @@ function ReportContent() {
                   <td className="border border-black p-2 align-top font-mono">{tx.invoiceId}</td>
                   <td className="border border-black p-2 align-top font-bold">{tx.patient?.name || 'Umum'}</td>
                   <td className="border border-black p-2 align-top">
-                    <div>{servicesList.map((s: any) => s.service?.name || s.itemName).join(', ')}</div>
+                    <div>{formatServiceItemsSummary(servicesList, '-')}</div>
                   </td>
                   <td className="border border-black p-2 align-top">{handledBy}</td>
                   <td className="border border-black p-2 align-top text-right font-bold text-blue-800">{formatCurrency(totalDoctorFeeTx)}</td>
